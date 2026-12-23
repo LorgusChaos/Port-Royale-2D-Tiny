@@ -3,6 +3,7 @@ package com.portroyale.tiny.world
 import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.utils.GdxNativesLoader
+import com.portroyale.tiny.ships.ShipType
 import com.portroyale.tiny.ships.ShipTypes
 import java.io.File
 import kotlin.test.BeforeTest
@@ -398,6 +399,180 @@ class PilotTest {
         }
     }
 
+    /** A berth a ship was found pinned in, and the way her bow was pointing. */
+    private class HarbourCorner(val port: String, val berth: Vector2, val heading: Float)
+
+    /**
+     * Where the real world pinned its ships, taken from a measurement rather than invented.
+     *
+     * Fifty hours of the sea were sailed with no window and no player (2026-12-23). By the tenth
+     * hour two merchantmen in five were caught, nearly all of them in one of these five corners,
+     * rocking a unit or two in front of a waypoint they could never reach.
+     */
+    private val harbourCorners = listOf(
+        HarbourCorner("Providencia", Vector2(1729.99f, 739.77f), -10f),
+        HarbourCorner("Tucacas", Vector2(3001.32f, 489.25f), 88f),
+        HarbourCorner("Port Royal", Vector2(2179.88f, 1239.62f), -4f),
+        HarbourCorner("Basse-Terre", Vector2(3649.86f, 1070.01f), -94f),
+        HarbourCorner("Nassau", Vector2(2040.10f, 1990.92f), 174f)
+    )
+
+    @Test
+    fun `a hull lying in the corner of a harbour sails out of it, wherever she is bound`() {
+        // In each of these corners the way out leads round a cell or two of land, and every
+        // waypoint that says so lies inside the hull's own turning circle. Counting a waypoint as
+        // reached from that far off threw all of them away before the hull had moved, and left it
+        // steering for the first one beyond - through the land.
+        for (corner in harbourCorners) {
+            assertTrue(
+                worldMap.isWater(corner.berth.x, corner.berth.y),
+                "${corner.port}: this test needs a berth afloat; ${corner.berth} no longer is"
+            )
+            for (port in Ports.ALL) {
+                val route = worldMap.findPath(corner.berth, approach(port.name)) ?: continue
+                for (shipType in ShipTypes.ALL) {
+                    for (delta in listOf(1f / 60f, 0.1f, 1f)) {
+                        val hull = TestHull(shipType.speed, shipType.baseManeuverability, corner.berth)
+                        hull.path = route
+                        hull.headingDeg = corner.heading
+                        assertTrue(
+                            clearsHarbour(hull, corner.berth, delta),
+                            "${shipType.name} bound from ${corner.port} for ${port.name} was still at " +
+                                "${hull.position} after ${LEAVE_HARBOUR_SECONDS.toInt()}s with a ${delta}s " +
+                                "tick, steering for waypoint ${hull.pathIndex} of ${route.size}"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Sails [hull] until it is out of harbour, or until any honest ship would have been. */
+    private fun clearsHarbour(hull: TestHull, berth: Vector2, delta: Float): Boolean {
+        var elapsed = 0f
+        while (elapsed < LEAVE_HARBOUR_SECONDS) {
+            val step = Pilot.follow(hull, arriveThreshold, delta, worldMap::isWater)
+            // A port next door can be closer than the edge of this one's harbour.
+            if (step == Pilot.Step.ARRIVED) return true
+            if (hull.position.dst(berth) > WorldScale.PORT_SAFE_RADIUS) return true
+            elapsed += delta
+        }
+        return false
+    }
+
+    @Test
+    fun `every class of hull sails between every two harbours and straight back, unaided`() {
+        // The five corners above are where ships happened to be caught. This asks the whole map,
+        // so that a redrawn coast or a new port cannot quietly make a sixth.
+        //
+        // And straight back, because that is a merchantman's life: it turns round in port without
+        // stopping, so the second passage starts with the bow still pointing in. Setting out from
+        // rest is easier, and a rule that only managed that left ships pinned under the shore at
+        // Tucacas for twelve seconds on call after call, with every other test here green.
+        for (from in Ports.ALL) {
+            val home = approach(from.name)
+            for (to in Ports.ALL) {
+                if (from === to) continue
+                val out = routeFor(from.name, to.name)
+                // Hulls of different classes fetch up in much the same water, and the way home
+                // from there is the same for all of them.
+                val waysBack = mutableMapOf<GridPos, List<Vector2>>()
+                for (shipType in ShipTypes.ALL) {
+                    val hull = TestHull(shipType.speed, shipType.baseManeuverability, home)
+                    assertTrue(
+                        sailsUnaided(hull, out),
+                        "${shipType.name}, ${from.name} to ${to.name}: got no further than " +
+                            "${hull.position}, waypoint ${hull.pathIndex} of ${hull.path.size}"
+                    )
+                    val cell = GridPos((hull.position.x / 10f).toInt(), (hull.position.y / 10f).toInt())
+                    val back = waysBack.getOrPut(cell) {
+                        assertNotNull(
+                            worldMap.findPath(hull.position, home),
+                            "no route back to ${from.name} from ${hull.position}"
+                        )
+                    }
+                    assertTrue(
+                        sailsUnaided(hull, back),
+                        "${shipType.name}, back from ${to.name} to ${from.name}: got no further than " +
+                            "${hull.position}, waypoint ${hull.pathIndex} of ${hull.path.size}"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether [hull] sails the whole of [route] on the course it was given, never once reporting
+     * itself blocked or stalled. In the game either report earns it a fresh course; here nobody is
+     * going to lay one.
+     */
+    private fun sailsUnaided(hull: TestHull, route: List<Vector2>): Boolean {
+        hull.path = route
+        hull.pathIndex = 0
+        val allowance = lengthOf(route) / hull.speed * CRAWL_ALLOWANCE + TURN_ALLOWANCE
+        val isWater = worldMap::isWater
+        var elapsed = 0f
+        while (elapsed < allowance) {
+            when (Pilot.follow(hull, arriveThreshold, PASSAGE_TICK, isWater)) {
+                Pilot.Step.ARRIVED -> return true
+                Pilot.Step.SAILING -> elapsed += PASSAGE_TICK
+                Pilot.Step.BLOCKED, Pilot.Step.STALLED -> return false
+            }
+        }
+        return false
+    }
+
+    /** A hull lying close under a shore, and where it is bound. */
+    private class ShoreBerth(val shipType: ShipType, val berth: Vector2, val heading: Float, val bound: Vector2)
+
+    @Test
+    fun `a hull given a fresh course every second still gets where it is going`() {
+        // A course is not always laid once. A ship running another down, or finding its place in a
+        // squadron again, is given one every half second to second and a half, and each begins at
+        // the middle of the cell the hull is lying in. These hulls lay in the corner of theirs,
+        // hard under the shore, and every new course sent them back to the middle of it: seven out
+        // of sixty thousand voyages from random spots along the coast, and all seven for good.
+        val berths = listOf(
+            ShoreBerth(ShipTypes.GALLEON, Vector2(725.907f, 1296.625f), 272.7f, Vector2(315f, 1325f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(2060.995f, 2141.737f), 138.5f, Vector2(2085f, 1815f)),
+            ShoreBerth(ShipTypes.BRIGANTINE, Vector2(3402.565f, 523.353f), 229.5f, Vector2(3765f, 295f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(711.212f, 2434.221f), 151.8f, Vector2(895f, 2405f)),
+            ShoreBerth(ShipTypes.BARQUE, Vector2(2905.653f, 1355.432f), 255.5f, Vector2(2845f, 1385f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(3687.219f, 731.735f), 312.6f, Vector2(3705f, 855f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(1129.926f, 1019.660f), 276.3f, Vector2(1255f, 1045f))
+        )
+        for (lying in berths) {
+            for (courseEvery in listOf(0.5f, 1f, 1.5f)) {
+                val hull = TestHull(lying.shipType.speed, lying.shipType.baseManeuverability, lying.berth)
+                hull.headingDeg = lying.heading
+                val route = assertNotNull(worldMap.findPath(lying.berth, lying.bound), "no route from ${lying.berth}")
+                val allowance = lengthOf(route) / hull.speed * CRAWL_ALLOWANCE + TURN_ALLOWANCE
+                assertTrue(
+                    arrivesThoughRerouted(hull, lying.bound, courseEvery, allowance),
+                    "${lying.shipType.name} from ${lying.berth}, given a course every ${courseEvery}s, was " +
+                        "still at ${hull.position} after ${allowance.toInt()}s"
+                )
+            }
+        }
+    }
+
+    /** Sails [hull] to [bound], laying its course again from wherever it is every [courseEvery] seconds. */
+    private fun arrivesThoughRerouted(hull: TestHull, bound: Vector2, courseEvery: Float, limitSeconds: Float): Boolean {
+        val tick = 1f / 60f
+        var elapsed = 0f
+        var nextCourse = 0f
+        while (elapsed < limitSeconds) {
+            if (elapsed >= nextCourse) {
+                hull.path = worldMap.findPath(hull.position, bound) ?: return false
+                hull.pathIndex = 0
+                nextCourse += courseEvery
+            }
+            if (Pilot.follow(hull, arriveThreshold, tick, worldMap::isWater) == Pilot.Step.ARRIVED) return true
+            elapsed += tick
+        }
+        return false
+    }
+
     /** Whether the straight line between two points passes over land. */
     private fun crossesLand(from: Vector2, to: Vector2): Boolean {
         val steps = (from.dst(to) / 5f).toInt() + 1
@@ -500,5 +675,12 @@ class PilotTest {
          *  short ones. A hull's progress should be a property of the hull, not of the frame rate;
          *  some difference is honest, since a longer tick coarsens every turn. */
         const val FRAME_RATE_TOLERANCE = 1.6f
+
+        /** Longer than the slowest hull needs to put about and sail the width of a harbour. */
+        const val LEAVE_HARBOUR_SECONDS = 45f
+
+        /** The tick of the passages between all harbours: an ordinary frame at 10x. Thousands of
+         *  them are sailed, so it is as long as it can be with the fault still showing. */
+        const val PASSAGE_TICK = 0.25f
     }
 }

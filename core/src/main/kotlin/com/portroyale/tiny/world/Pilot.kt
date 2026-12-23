@@ -99,9 +99,22 @@ object Pilot {
      *  move can pass through a cell without being asked about it. */
     private const val SAMPLE_UNITS = 2.5f
 
+    /** How much sea a run to a waypoint needs on either side - see [hasClearRun]. Half the sampling
+     *  distance, which is the deepest bite out of a land cell's corner that sampling along the run
+     *  itself can step over. */
+    private const val RUN_MARGIN = SAMPLE_UNITS / 2f
+
+    /** How nearly along its run a hull must point to count as steady on it: the cosine of eight
+     *  degrees. Short of that it is still coming round - see [losesSight]. */
+    private const val STEADY = 0.99f
+
     /** How much closer a hull has to get before that counts as progress rather than as yawing
      *  about - half a pathfinding cell, the same distance a slice of movement is capped at. */
     private const val PROGRESS_MARGIN = 5f
+
+    /** Half a pathfinding cell: a hull no further than this from a waypoint, across and up, is in
+     *  the waypoint's own cell. */
+    private const val ON_THE_MARK = 5f
 
     /**
      * How long a hull may fail to get any closer before the caller is told.
@@ -117,9 +130,10 @@ object Pilot {
     /**
      * Moves [hull] one tick of [delta] seconds along its route.
      *
-     * [arriveThreshold] is how close counts as having reached a waypoint. It is deliberately the
-     * caller's business: a ship closing its final destination wants to actually get there, while
-     * one rounding the third corner of a long passage does not care about a few units.
+     * [arriveThreshold] is how close counts as having reached a waypoint, if the way on from there
+     * is clear. It is deliberately the caller's business: a ship closing its final destination
+     * wants to actually get there, while one rounding the third corner of a long passage does not
+     * care about a few units.
      */
     fun follow(
         hull: Hull,
@@ -141,7 +155,7 @@ object Pilot {
             // waypoint before it notices, then has to come round and fetch it again - which made
             // a passage take three quarters as long again at ten frames a second as at sixty.
             // How fast a ship sails must be a property of the ship, not of the frame rate.
-            if (fetchedUp(hull, dx, dy, distance, arriveThreshold)) {
+            if (fetchedUp(hull, dx, dy, distance, arriveThreshold) && wayOnIsOpen(hull, dx, dy, isWater)) {
                 hull.pathIndex++
                 continue
             }
@@ -157,7 +171,7 @@ object Pilot {
             }
             if (remaining <= SPENT) return if (moved) Step.SAILING else Step.BLOCKED
             val length = kotlin.math.min(remaining, sliceSeconds(hull, remaining))
-            if (!sail(hull, dx / distance, dy / distance, length, isWater)) {
+            if (!sail(hull, dx / distance, dy / distance, length, target, isWater)) {
                 return if (moved) Step.SAILING else Step.BLOCKED
             }
             moved = true
@@ -184,6 +198,9 @@ object Pilot {
      * as this hull is ever going to get, and pressing on towards it means another lap. Beyond a
      * couple of turning circles the question does not arise: something has gone properly wrong
      * and the caller should lay a new course, not skip waypoints.
+     *
+     * That is near enough, and only near enough: whether the hull may go on from there is for
+     * [wayOnIsOpen] to say.
      */
     private fun fetchedUp(
         hull: Hull,
@@ -197,6 +214,88 @@ object Pilot {
         if (distance > turningCircle * ABEAM_REACH) return false
         val ahead = MathUtils.cosDeg(hull.headingDeg) * dx + MathUtils.sinDeg(hull.headingDeg) * dy
         return ahead <= 0f
+    }
+
+    /**
+     * Whether the hull can leave this waypoint for the one after it - the other half of having
+     * fetched up on it.
+     *
+     * [fetchedUp] only asks how near the waypoint is, and near means a turning circle: two cells
+     * and more. In open sea nothing stands inside that. In the corner of a harbour the land does,
+     * and so does every waypoint that leads round it, so the pilot ticked them all off before the
+     * hull had moved and steered for the first one beyond - through the land. The fan of headings
+     * then rocked her a unit or two either way, and a fresh course was no help: it began with the
+     * same waypoints, and they were ticked off just as fast. Ten hours into a measured voyage of
+     * the whole world, two merchantmen in five were caught like that in five harbours.
+     *
+     * A waypoint put there to lead round something has not done its work until the hull has a
+     * clear run to the next. In the waypoint's own cell that is not asked: from anywhere in it the
+     * run on is the pathfinder's own word. And it is the cell that counts, corners and all, not a
+     * circle inside it. Every course begins at the middle of the hull's cell, and a hull pressed
+     * into a corner of one, against the shore, was sent back to the middle by each fresh course -
+     * for good, if they came as often as a chase or a squadron forming up lays them.
+     */
+    private fun wayOnIsOpen(
+        hull: Hull,
+        dx: Float,
+        dy: Float,
+        isWater: (Float, Float) -> Boolean
+    ): Boolean {
+        if (kotlin.math.abs(dx) <= ON_THE_MARK && kotlin.math.abs(dy) <= ON_THE_MARK) return true
+        val next = hull.path.getOrNull(hull.pathIndex + 1) ?: return true
+        return hasClearRun(hull.position.x, hull.position.y, next, isWater)
+    }
+
+    /**
+     * Whether moving ([moveX], [moveY]) along its heading would put land between the hull and the
+     * [waypoint] it is steering for.
+     *
+     * Having a clear run when it turns for a waypoint is not enough, because the turn itself takes
+     * sea room and can end behind the land. A ship that had come into Tucacas southward and was
+     * bound out again to the north swept round under a spit of the shore, on call after call, and
+     * lay with its bow against it for twelve seconds until it was given a fresh course. So a hull
+     * coming round holds on to the run it has: where following the bow would lose it, the way is
+     * made along the run instead.
+     *
+     * Asked with a margin of where it would be and without one of where it is, so that the answer
+     * cannot flicker at the very edge of the land. A hull that something else has put out of sight
+     * - crowding, the end of a chase - has no run to hold, and works its way out as it always did.
+     */
+    private fun losesSight(
+        hull: Hull,
+        moveX: Float,
+        moveY: Float,
+        waypoint: Vector2,
+        isWater: (Float, Float) -> Boolean
+    ): Boolean {
+        val x = hull.position.x
+        val y = hull.position.y
+        if (hasClearRun(x + moveX, y + moveY, waypoint, isWater)) return false
+        return isClear(x, y, waypoint.x - x, waypoint.y - y, isWater)
+    }
+
+    /**
+     * Whether the sea is clear all the way from ([x], [y]) to [waypoint], with [RUN_MARGIN] to
+     * spare on either side.
+     *
+     * Without the margin a line that only grazes a corner of land passes between two samples and
+     * looks open, and the first step along it is then refused: a Barque under the shore at Tucacas
+     * took such a line for a clear one and got no further.
+     */
+    private fun hasClearRun(
+        x: Float,
+        y: Float,
+        waypoint: Vector2,
+        isWater: (Float, Float) -> Boolean
+    ): Boolean {
+        val dx = waypoint.x - x
+        val dy = waypoint.y - y
+        val length = kotlin.math.sqrt(dx * dx + dy * dy)
+        if (length <= 0f) return true
+        val sideX = -dy / length * RUN_MARGIN
+        val sideY = dx / length * RUN_MARGIN
+        return isClear(x + sideX, y + sideY, dx, dy, isWater) &&
+            isClear(x - sideX, y - sideY, dx, dy, isWater)
     }
 
     /**
@@ -233,7 +332,7 @@ object Pilot {
         var slices = 0
         while (remaining > SPENT && slices < MAX_SLICES) {
             val length = kotlin.math.min(remaining, sliceSeconds(hull, remaining))
-            if (!sail(hull, dirX, dirY, length, isWater)) break
+            if (!sail(hull, dirX, dirY, length, waypoint = null, isWater)) break
             moved = true
             remaining -= length
             slices++
@@ -247,18 +346,22 @@ object Pilot {
      *
      * Turned per slice as well as moved, so a long tick traces the arc a ship really sails rather
      * than one straight chord at the heading she finished the turn on.
+     *
+     * [waypoint] is the place she is making for, when it is a place. A chase or a flight steers by
+     * direction alone and has none.
      */
     private fun sail(
         hull: Hull,
         dirX: Float,
         dirY: Float,
         length: Float,
+        waypoint: Vector2?,
         isWater: (Float, Float) -> Boolean
     ): Boolean {
         val desired = MathUtils.atan2(dirY, dirX) * MathUtils.radDeg
         val pace = hull.speed * Helm.paceThroughTurn(Helm.shortestTurn(hull.headingDeg, desired))
         hull.headingDeg = Helm.turnToward(hull.headingDeg, desired, hull.turnRate * length)
-        return advance(hull, dirX, dirY, pace * length, isWater)
+        return advance(hull, dirX, dirY, pace * length, waypoint, isWater)
     }
 
     /** How long a slice may last before the hull could cross a whole cell within it. */
@@ -274,13 +377,17 @@ object Pilot {
         dirX: Float,
         dirY: Float,
         step: Float,
+        waypoint: Vector2?,
         isWater: (Float, Float) -> Boolean
     ): Boolean {
         val hx = MathUtils.cosDeg(hull.headingDeg)
         val hy = MathUtils.sinDeg(hull.headingDeg)
-        if (nudgeIfWater(hull, hx * step, hy * step, isWater)) return true
+        val swingsWide = waypoint != null && hx * dirX + hy * dirY < STEADY &&
+            losesSight(hull, hx * step, hy * step, waypoint, isWater)
+        if (!swingsWide && nudgeIfWater(hull, hx * step, hy * step, isWater)) return true
         // Mid-turn the heading can point at a shore that the straight line to the waypoint
-        // clears. Take the direct step rather than stall against the beach.
+        // clears, or lead round behind one. Take the direct step rather than stall against the
+        // beach.
         if (nudgeIfWater(hull, dirX * step, dirY * step, isWater)) return true
         for (offset in SHORE_CLEARANCE_ANGLES) {
             val heading = Vector2(dirX, dirY).rotateDeg(offset.toFloat())
@@ -308,15 +415,26 @@ object Pilot {
         dy: Float,
         isWater: (Float, Float) -> Boolean
     ): Boolean {
-        val x = hull.position.x + dx
-        val y = hull.position.y + dy
+        if (!isClear(hull.position.x, hull.position.y, dx, dy, isWater)) return false
+        hull.position.add(dx, dy)
+        return true
+    }
+
+    /** Whether the straight run of ([dx], [dy]) from ([x], [y]) is sea the whole way, not only at
+     *  its far end. */
+    private fun isClear(
+        x: Float,
+        y: Float,
+        dx: Float,
+        dy: Float,
+        isWater: (Float, Float) -> Boolean
+    ): Boolean {
         val distance = kotlin.math.sqrt(dx * dx + dy * dy)
         val samples = (distance / SAMPLE_UNITS).toInt() + 1
         for (sample in 0..samples) {
             val along = sample.toFloat() / samples
-            if (!isWater(hull.position.x + dx * along, hull.position.y + dy * along)) return false
+            if (!isWater(x + dx * along, y + dy * along)) return false
         }
-        hull.position.set(x, y)
         return true
     }
 }

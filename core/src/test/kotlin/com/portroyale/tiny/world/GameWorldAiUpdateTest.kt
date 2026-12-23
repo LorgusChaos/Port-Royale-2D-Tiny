@@ -5,6 +5,7 @@ import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.utils.GdxNativesLoader
 import com.portroyale.tiny.combat.CombatOutcome
+import com.portroyale.tiny.diagnostics.GameLog
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
@@ -74,6 +75,9 @@ class GameWorldAiUpdateTest {
         private const val SEED = 31L
         private const val TICK = 0.25f
         private const val ROUTES_PER_TICK = 6
+
+        /** How runWatchdog words a hull that never leaves port. */
+        private const val OUT_OF_HARBOUR = "has not got out of harbour"
         private val EXPECTED_FLEET = (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) * 4 + PIRATE_SHIP_COUNT
     }
 
@@ -160,6 +164,68 @@ class GameWorldAiUpdateTest {
             for (ship in opening.filter { it in world.aiShips }) {
                 assertTrue(sailed.getValue(ship) > 500f, "${ship.displayName}#${ship.id} sailed only ${sailed.getValue(ship)} in three minutes")
             }
+        }
+    }
+
+    /** Everything the watchdog says while [block] runs. */
+    private fun watchdogReports(block: () -> Unit): List<String> {
+        val reports = mutableListOf<String>()
+        GameLog.start(environment = emptyList(), sink = { if ("WATCHDOG" in it) reports += it })
+        try {
+            block()
+        } finally {
+            GameLog.reset()
+        }
+        return reports
+    }
+
+    /** Ships near a port used to be excused from the watchdog altogether, which is how hulls came to
+     *  lie against a harbour's shore for an hour at a time without a line in the log. */
+    @Test
+    fun `the watchdog names a hull that never gets out of harbour, and names it once`() {
+        GameRandom.withSeed(SEED) {
+            val havana = ports.first { it.port.name == "Havana" }
+            val trader = unarmedTrader(havana.approachPoint)
+            world.aiShips += trader
+
+            val reports = watchdogReports {
+                var t = 0f
+                while (t < 300f) {
+                    world.routeBudget = ROUTES_PER_TICK
+                    world.updateAiShips(TICK)
+                    // Held where she lies whatever her pilot does, so that this stays a test of the
+                    // watchdog and not of whatever happens to catch a ship next.
+                    trader.position.set(havana.approachPoint)
+                    world.runWatchdog(TICK, TICK)
+                    t += TICK
+                }
+            }.filter { OUT_OF_HARBOUR in it }
+
+            assertEquals(1, reports.size, "one hull, one line: $reports")
+            assertTrue("#${trader.id}" in reports.single() && "Havana" in reports.single(), reports.single())
+        }
+    }
+
+    @Test
+    fun `an hour of the whole world leaves no hull caught in harbour`() {
+        // The pilot is tested on its own in PilotTest. Here the whole fleet sails at once, with
+        // chases, flights, raids and crowding all pushing hulls off the courses they were given. The
+        // player lies in port and takes no part: a ship can be kept in harbour by hunting them or
+        // running from them, and that is another matter.
+        GameRandom.withSeed(SEED) {
+            world.shipPosition.set(ports.first().worldPos)
+            world.spawnAiShips()
+
+            val reports = watchdogReports {
+                var t = 0f
+                while (t < 3600f) {
+                    world.routeBudget = ROUTES_PER_TICK
+                    world.updateSailing(TICK, TICK)
+                    t += TICK
+                }
+            }.filter { OUT_OF_HARBOUR in it }
+
+            assertTrue(reports.isEmpty(), "caught in harbour:\n" + reports.joinToString("\n"))
         }
     }
 

@@ -170,6 +170,19 @@ private const val THREAT_CHECK_INTERVAL = 2f
  * this ship getting anywhere at all?
  */
 private const val WATCHDOG_STUCK_FRACTION = 0.1f
+/** How far a hull has to get from a spot to have left it: a Galleon's length. */
+private const val BERTH_RADIUS = WorldScale.GALLEON_LENGTH
+/**
+ * How long a hull may stay at one spot in harbour before the watchdog asks after it.
+ *
+ * Nothing in this world lies in port: a ship arrives, comes about and goes out again. Measured
+ * over fifty hours with the player taking no part, the longest honest stay was about a minute;
+ * hulls that were really caught stayed for anything up to many hours. A player lying close outside
+ * a harbour can keep a ship in it for longer, by being hunted or run from, so the report says how
+ * far off they are. If ships ever stop to load and unload, this has to outlast the longest of
+ * those stops.
+ */
+private const val HARBOUR_OVERSTAY_SECONDS = 120f
 /** What the fleet should always add up to, since every loss is replaced - see runWatchdog. */
 private const val EXPECTED_FLEET_SIZE =
     (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) * 4 + PIRATE_SHIP_COUNT
@@ -1231,6 +1244,12 @@ class GameWorld(
             // hull since - including separation, which runs after this loop has finished.
             ship.groundCovered += ship.odometerMark.dst(ship.position)
             ship.odometerMark.set(ship.position)
+            if (ship.berthMark.dst(ship.position) > BERTH_RADIUS) {
+                ship.berthMark.set(ship.position)
+                ship.berthedFor = 0f
+            } else {
+                ship.berthedFor += delta
+            }
             if (ship.giveUpCooldown > 0f) ship.giveUpCooldown -= delta
             // Counted here rather than inside the "needs a route" branch below, because a hull
             // that is blocked while still holding waypoints never reaches that branch - and a
@@ -1406,7 +1425,15 @@ class GameWorld(
                 val couldHaveMade = ship.speed * sweepGameSeconds
                 // A hull at anchor is not a hull in trouble: a harbour is where ships are
                 // supposed to sit still, and for a pirate the lair is the harbour.
-                val atRest = isNearAnyPort(position) || PirateSea.contains(position)
+                val inHarbour = isNearAnyPort(position)
+                val atRest = inHarbour || PirateSea.contains(position)
+                // Excused from the check below, but not from ever leaving - see AiShip.berthMark.
+                if (inHarbour && ship.berthedFor > HARBOUR_OVERSTAY_SECONDS) {
+                    reporter.problem("$id/harbour-bound") {
+                        "$id has not got out of harbour in ${ship.berthedFor.toInt()}s of sailing - at " +
+                            "${position.x.toInt()}, ${position.y.toInt()} ${describeShipState(ship)}"
+                    }
+                }
                 if (previous != null && couldHaveMade > 0f && !atRest &&
                     previous.dst(position) < couldHaveMade * WATCHDOG_STUCK_FRACTION
                 ) {
@@ -1482,6 +1509,12 @@ class GameWorld(
             add(ship.role.name.lowercase())
             if (ship.role == AiShipRole.PIRATE) add(ship.voyage.name.lowercase())
             if (ship.isPursuing) add("pursuing-player")
+            // Hunting the player and running from them are both steered in a straight line, and can
+            // hold a ship against a shore for as long as the player stays about.
+            val toPlayer = shipPosition.dst(ship.position)
+            if (toPlayer < PIRATE_FLEE_AWARENESS_RADIUS * PURSUIT_GIVE_UP_MULTIPLIER) {
+                add("player ${toPlayer.toInt()}u off")
+            }
             ship.quarry?.let { add("chasing ${it.displayName}#${it.id} ${ship.chaseSeconds.toInt()}s") }
             ship.fleeingFrom?.let { add("fleeing ${it.displayName}#${it.id}") }
             if (ship.avoidedThreat != null) add("avoiding")

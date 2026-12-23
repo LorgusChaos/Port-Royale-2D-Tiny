@@ -146,6 +146,21 @@ class AiShip(
     var groundCovered: Float = 0f
     val odometerMark: Vector2 = position.cpy()
 
+    /**
+     * Where this hull's present stay began, and how long it has kept within a ship's length of
+     * there.
+     *
+     * It answers the one question the watchdog could not ask of a ship in harbour. "Has it moved
+     * in the last five seconds?" means nothing there - harbours are where ships arrive, come
+     * about and go out again - so ships near a port were excused altogether, and hulls caught
+     * against a harbour's own shore for an hour at a time went unreported. "Has it left at all?"
+     * is a fair question anywhere.
+     *
+     * Not saved: a load only puts the watchdog's question off by a couple of minutes.
+     */
+    val berthMark: Vector2 = position.cpy()
+    var berthedFor: Float = 0f
+
     /** The pilot's notebook - see Pilot.Hull. Nothing outside Pilot writes these. */
     override var trackedWaypoint: Vector2? = null
     override var closestApproach: Float = Float.MAX_VALUE

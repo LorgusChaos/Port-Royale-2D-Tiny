@@ -35,7 +35,7 @@ route, don't run aground. It needs nothing of a ship but `position`/`headingDeg`
 and takes `isWater` as a lambda. So `PilotTest` sails real hulls across the real Caribbean with
 no window, at several tick lengths, and asserts they arrive.
 
-**Movement bugs are geometry, and guessing at them from a session log wastes hours.** Three real
+**Movement bugs are geometry, and guessing at them from a session log wastes hours.** Four real
 faults were found this way, each invisible to the old constant-vs-constant tests:
 
 - the arrival radius (16) was *smaller than every hull's turning circle* (21–27), so a waypoint
@@ -45,7 +45,21 @@ faults were found this way, each invisible to the old constant-vs-constant tests
   land — the one move A* explicitly refuses to plan;
 - a tick is not a fixed length (real frame time × game speed), so at 10 fps on 20x a passage took
   1.8× longer than at 60 fps. `Pilot` therefore sails a tick in slices of at most half a cell and
-  re-checks the waypoint each slice, which makes a long tick equal several short ones.
+  re-checks the waypoint each slice, which makes a long tick equal several short ones;
+- a waypoint counted as reached from a whole turning circle away, clear run to the next one or
+  not, so in the corner of a harbour a hull ticked off every waypoint that led round the land and
+  steered straight into it — and each fresh course did the same. Ten hours into a session two
+  merchantmen in five were caught that way, in five harbours. A hull now always keeps a clear run
+  to the waypoint it is steering for: it takes no waypoint without one, and does not swing wide of
+  the one it has while coming about.
+
+None of the voyages tested until then showed that last one, and half a fix passed every test. It took
+sailing the fleet for hours with nobody at the keyboard, and timing how long each hull stayed within
+a few units of one spot. Two things about the real world are easy to leave out of a voyage: a ship
+leaves port with its bow still pointing in, and one that is chasing or forming up is given a new
+course every second. `PilotTest` now sails every passage out and straight back, which finds such a
+corner in a moment, and `GameWorldAiUpdateTest` sails the whole world for an hour and expects the
+watchdog to have nothing to say about any harbour.
 
 Write the failing voyage first. If a movement test passes before the fix, the diagnosis is wrong —
 that happened here, and it stopped a plausible-but-wrong fix from shipping.
