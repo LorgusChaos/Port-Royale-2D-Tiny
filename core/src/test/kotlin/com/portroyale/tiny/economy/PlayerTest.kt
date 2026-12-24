@@ -909,4 +909,17 @@ class PlayerTest {
         assertSame(ShipTypes.CUTTER, player.ship)
         assertTrue(player.cargoUsed <= player.cargoCapacity)
     }
+
+    @Test
+    fun `helping a town rebuild pleases its owner and costs nothing with the others`() {
+        val player = Player()
+        repeat(25) { player.recordHelp(Faction.SPAIN, 1f / 25f) }
+        assertEquals(5, player.reputation[Faction.SPAIN])
+        assertEquals(listOf(0, 0, 0), (Faction.entries - Faction.SPAIN).map { player.reputation[it] })
+
+        player.recordHelp(null, 1f)
+        player.recordHelp(Faction.FRANCE, 0f)
+        assertEquals(5, player.reputation[Faction.SPAIN])
+        assertEquals(0, player.reputation[Faction.FRANCE])
+    }
 }

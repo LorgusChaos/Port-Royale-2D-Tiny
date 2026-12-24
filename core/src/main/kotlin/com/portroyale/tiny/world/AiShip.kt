@@ -11,6 +11,9 @@ import com.portroyale.tiny.ships.ShipTypes
 
 enum class AiShipRole { TRADE, MILITARY, PIRATE }
 
+/** How many times her ordinary worth a pirate carries home from a raid that went well. */
+private const val LADEN_WORTH = 3
+
 /**
  * Where a pirate is in its cruise, which is what decides whether it starts fights.
  *
@@ -41,7 +44,7 @@ class AiShip(
     val maxHull: Int,
     val minDamage: Int,
     val maxDamage: Int,
-    val goldReward: Int,
+    goldReward: Int,
     val tier: Int,
     override val position: Vector2,
     /** How smartly this hull answers her helm - the same statistic the ship classes carry and
@@ -58,6 +61,15 @@ class AiShip(
      */
     val id: Int = nextId++
 ) : Pilot.Hull {
+    /** What sinking this ship pays on an ordinary day. */
+    val worth: Int = goldReward
+
+    /** Set on a pirate on its way home with the takings of a raid, until it is back at the lair. */
+    var laden: Boolean = false
+
+    /** What sinking this ship pays, in gold: three times as much with a raid's takings aboard. */
+    val goldReward: Int get() = if (laden) worth * LADEN_WORTH else worth
+
     /**
      * Damage this hull is carrying. Fights used to be resolved from [maxHull] every time, so a
      * warship that had just been through three battles met the fourth as good as new - which made

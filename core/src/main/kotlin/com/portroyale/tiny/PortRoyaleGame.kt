@@ -77,6 +77,7 @@ import com.portroyale.tiny.world.GameSpeed
 import com.portroyale.tiny.world.MapProjection
 import com.portroyale.tiny.world.PirateSea
 import com.portroyale.tiny.world.GameWorld
+import com.portroyale.tiny.world.RaidKind
 import com.portroyale.tiny.world.ResolvedPort
 import com.portroyale.tiny.world.ToastIcon
 import com.portroyale.tiny.world.WorldEvents
@@ -113,6 +114,10 @@ private const val MARKET_ICON_FAR_ALPHA = 0.45f
 private const val MARKET_ICON_BOLD_GROWTH = 0.1f
 /** How long the world has been going when a new game opens - see GameWorld.liveIn. */
 private const val LIVED_IN_SECONDS = 30 * 60f
+/** The screenshot of a siege waits for the pirates to get there: by quarters of a second, and not
+ *  for ever. */
+private const val SIEGE_SHOT_TICK_SECONDS = 0.25f
+private const val SIEGE_SHOT_LIMIT_SECONDS = 30 * 60f
 private const val DOCKED_GLOW_MIN_SIZE = 50f
 private const val DOCKED_GLOW_MAX_SIZE = 90f
 private const val DOCKED_GLOW_MIN_ALPHA = 0.5f
@@ -139,6 +144,8 @@ private const val PORT_ICON_HEIGHT = PORT_ICON_WIDTH / 1.43f
  *  milliseconds of a sixteen-millisecond frame, whatever speed the world is running at. */
 private const val ROUTES_PER_FRAME = 6
 private val RAID_REGION_TINT = Color(0.45f, 0.10f, 0.10f, 0.22f)
+/** A siege is about one town and has to be seen at a glance, from any distance. */
+private val SIEGE_TINT = Color(0.80f, 0.06f, 0.04f, 0.34f)
 private val RAID_LABEL_COLOR = Color(1f, 0.85f, 0.80f, 0.9f)
 private const val RAID_LABEL_SCALE = 1.5f
 private const val RADIAL_TEXTURE_SIZE = 128
@@ -384,11 +391,17 @@ class PortRoyaleGame(
             onOpenTavern = ::openTavern,
             onSetSail = ::leavePort
         )
-        marketUI = MarketUI(player, onBack = ::openHub)
+        marketUI = MarketUI(player, townNews = { world.tavernTalk.ofTown(it) }, onBack = ::openHub)
         shipyardUI = ShipyardUI(player, onBack = ::openShipStatus)
         shipStatusUI = ShipStatusUI(player, onBack = ::openHub, onOpenShipyard = ::openShipyard, onOpenDocks = ::openDocks)
         fortressUI = FortressUI(player, onBack = ::openHub)
-        tavernUI = TavernUI(player, distanceBetween = { from, to -> world.fleetSeaDistance(from, to) }, onBack = ::openHub, onAskAround = ::askAround)
+        tavernUI = TavernUI(
+            player,
+            distanceBetween = { from, to -> world.fleetSeaDistance(from, to) },
+            holdsUp = { from, to -> world.raids.holdsUp(from, to) },
+            onBack = ::openHub,
+            onAskAround = ::askAround
+        )
         fleetDockUI = FleetDockUI(player, onBack = ::openShipStatus)
         warehouseUI = WarehouseUI(player, onBack = ::openHub, onFirstWarehousePurchased = ::showFirstWarehouseTip)
         combatUI = CombatUI(onCombatEnd = ::finishCombat)
@@ -453,9 +466,14 @@ class PortRoyaleGame(
             ?: throw IllegalArgumentException(
                 "--shot-port: no port named '${request.port}'. Ports: ${resolvedPorts.joinToString { it.port.name }}"
             )
+        if (request.screen == ShotScreen.SIEGE) {
+            stageSiege(port)
+            return
+        }
+        if (request.screen == ShotScreen.RUINS) MarketState.plunder(port.port.name)
         world.arriveAtPort(port)
         when (request.screen) {
-            ShotScreen.MARKET -> openMarket()
+            ShotScreen.MARKET, ShotScreen.RUINS -> openMarket()
             ShotScreen.SHIPYARD -> openShipyard()
             ShotScreen.STATUS -> openShipStatus()
             ShotScreen.FORTRESS -> openFortress()
@@ -466,8 +484,25 @@ class PortRoyaleGame(
                 askAround(port.port.name)
             }
             ShotScreen.DOCKS -> openDocks()
-            ShotScreen.HUB, ShotScreen.MENU, ShotScreen.SEA -> {}
+            ShotScreen.HUB, ShotScreen.MENU, ShotScreen.SEA, ShotScreen.SIEGE -> {}
         }
+    }
+
+    /** Calls the pirates out against [town] and lets the world run until they are there. */
+    private fun stageSiege(town: ResolvedPort) {
+        world.playerInPort = true
+        world.raids.besiege(town)
+        var seconds = 0f
+        while (world.raids.active?.announced != true && seconds < SIEGE_SHOT_LIMIT_SECONDS) {
+            world.routeBudget = ROUTES_PER_FRAME
+            world.update(SIEGE_SHOT_TICK_SECONDS, SIEGE_SHOT_TICK_SECONDS)
+            seconds += SIEGE_SHOT_TICK_SECONDS
+        }
+        world.putToSea()
+        eventToastUI.clear()
+        camera.position.set(town.worldPos.x, town.worldPos.y, 0f)
+        camera.zoom = JUMP_TO_SHIP_ZOOM
+        clampCamera()
     }
 
     /** Called last in render(), after everything is drawn, so the grab is the finished frame. */
@@ -542,6 +577,11 @@ class PortRoyaleGame(
             handleEscape()
         }
 
+        // The whole world runs or the whole of it stands, never a part (the author's rule: M17b,
+        // item 8). It runs at sea, in port and under any window of the HUD. It stands in a menu, in
+        // a fight, and while there is a message to be read - so nothing can happen unseen behind
+        // one, and a loan does not fall due in the middle of a broadside.
+        val worldRuns = appState == AppState.PLAYING && gameMode != GameMode.COMBAT && !eventToastUI.isShowing
         // The world-sim clock: real deltaTime scaled by the player's chosen game speed (see
         // GameSpeed/HudOverlayUI's clock control), used everywhere something is meant to speed
         // up/slow down with it - ship movement, GameClock, fouling, market drift, sea-event
@@ -550,7 +590,8 @@ class PortRoyaleGame(
         // game speed, only the simulated world should visibly accelerate.
         // Capped before the speed multiplier: a long frame (the window dragged, a save written)
         // at 20x used to hand the world one enormous step (REVIEW.md, finding 15).
-        val worldDelta = kotlin.math.min(Gdx.graphics.deltaTime, MAX_FRAME_SECONDS) * GameSpeed.worldMultiplier
+        val pace = if (gameMode == GameMode.IN_PORT) GameSpeed.IN_PORT else GameSpeed.worldMultiplier
+        val worldDelta = kotlin.math.min(Gdx.graphics.deltaTime, MAX_FRAME_SECONDS) * pace
 
         // Refilled before anything can spend it. Every cooldown in the AI is counted in game
         // time, so at 20x the world wants twenty times as many courses per real second as it does
@@ -559,8 +600,10 @@ class PortRoyaleGame(
         world.routeBudget = ROUTES_PER_FRAME
 
         if (appState == AppState.PLAYING) {
-            MarketState.update(worldDelta)
-            GameClock.update(worldDelta)
+            if (worldRuns) {
+                MarketState.update(worldDelta)
+                GameClock.update(worldDelta)
+            }
             if (!shipVisible) {
                 portPulseTime += Gdx.graphics.deltaTime
             }
@@ -579,17 +622,18 @@ class PortRoyaleGame(
             }
             checkLoanOverdue()
             updateDebtHud()
-            world.updateAlways()
         }
 
-        // A sea-event toast freezes sailing entirely while it's up - ship movement, AI ships,
-        // encounters, and further events all wait, so nothing can happen unseen behind it and a
-        // click meant for its close button can't also be read as a course-setting click.
-        if (appState == AppState.PLAYING && gameMode == GameMode.SAILING && !eventToastUI.isShowing && !propertyOpen && !captainStatusOpen) {
-            handleInput(worldDelta)
-            world.updateSailing(worldDelta, Gdx.graphics.deltaTime)
+        if (worldRuns) {
+            // Nobody has the helm while a window is open over the chart: the ship keeps the course
+            // she is on, and the keys and clicks are the window's.
+            val atTheHelm = gameMode == GameMode.SAILING && !propertyOpen && !captainStatusOpen
+            if (atTheHelm) handleInput(worldDelta)
+            world.update(worldDelta, Gdx.graphics.deltaTime)
             if (worldDelta > 0f) harbourSights.update(Gdx.graphics.deltaTime)
-            if (!updateDragPan()) updateCameraPan(Gdx.graphics.deltaTime)
+            if (atTheHelm && !updateDragPan()) updateCameraPan(Gdx.graphics.deltaTime)
+            // The captain whose window this is may have been lost while it was open.
+            if (captainStatusOpen && captainStatusUI.isAboutNobody) closeHudWindows()
         }
         if (rejectedClickTimer > 0f) {
             rejectedClickTimer -= Gdx.graphics.deltaTime
@@ -910,7 +954,9 @@ class PortRoyaleGame(
     }
 
     private fun dockAt(port: ResolvedPort) {
+        closeHudWindows()
         gameMode = GameMode.IN_PORT
+        world.playerInPort = true
         currentPortName = port.port.name
         portPulseTime = 0f
         shipVisible = false
@@ -974,9 +1020,9 @@ class PortRoyaleGame(
 
     /** The tavern's news of the rest of the sea, in the ordinary message window. */
     private fun askAround(port: String) {
-        val news = world.tavernTalk.ask(port)
+        val news = world.tavernTalk.tell(port)
         eventToastUI.show(
-            if (news.isEmpty()) "Nobody here has heard anything worth telling." else news.joinToString("\n\n") { it.words() },
+            if (news.isEmpty()) "Nobody here has heard anything worth telling." else news.joinToString("\n\n"),
             ToastIcon.Bottle
         )
     }
@@ -1012,8 +1058,16 @@ class PortRoyaleGame(
         Gdx.input.inputProcessor = sailingWithToastInputProcessor
     }
 
+    /** The world goes on under these two windows, and has the right to interrupt: whatever takes
+     *  the player's attention from the sea - a sail closing in, a harbour made - closes them. */
+    private fun closeHudWindows() {
+        if (captainStatusOpen) closeCaptainStatus()
+        if (propertyOpen) closeProperty()
+    }
+
     private fun leavePort() {
         gameMode = GameMode.SAILING
+        world.putToSea()
         Gdx.input.inputProcessor = sailingWithToastInputProcessor
         AudioManager.playSailingMusic()
     }
@@ -1208,7 +1262,9 @@ class PortRoyaleGame(
         SaveManager.resolveReputation(data.reputation).forEach { (faction, value) -> player.reputation[faction] = value }
         player.reputationRemainder.clear()
         player.reputationRemainder.putAll(SaveManager.resolveReputationRemainder(data.reputationRemainder))
-        MarketState.restore(data.marketState, data.marketDemand)
+        MarketState.restore(
+            data.marketState, data.marketDemand, data.marketSwings, data.marketWoodWanted, data.marketWoodAsked
+        )
         MarketState.signs.restore(data.marketSigns)
         GameClock.restore(data.gameClockMinutes)
         player.warehouses.clear()
@@ -1328,10 +1384,15 @@ class PortRoyaleGame(
             appendLine("player ${world.shipPosition.x.toInt()}, ${world.shipPosition.y.toInt()}   nav ${world.navMode}")
             appendLine("ai ships ${world.aiShips.size} (${world.aiShips.count { it.isPursuing }} pursuing)   ports ${resolvedPorts.size}")
             appendLine(
-                world.activeRaid?.let {
-                    "raid ${it.label}: ${it.pirates(world.aiShips).size} pirates, ${it.warships(world.aiShips).size} navy, " +
-                        "${it.secondsRemaining.toInt()}s left"
-                } ?: "no raid (next in ${world.secondsUntilNextRaid.toInt()}s)"
+                world.raids.active?.let {
+                    "raid ${it.label} (${it.kind.name.lowercase()}, ${it.phase.name.lowercase()}): " +
+                        "${it.pirates(world.aiShips).size} pirates, ${it.warships(world.aiShips).size} navy, " +
+                        "${it.prizes} prizes, ${it.secondsRemaining.toInt()}s left"
+                } ?: "no raid (quiet for ${(world.raids.quietLeft / world.raids.daring).toInt()}s)"
+            )
+            appendLine(
+                "pirates' daring ${"%.2f".format(world.raids.daring)}   new walls: " +
+                    world.raids.walls.keys.joinToString().ifEmpty { "none" }
             )
             // The fleet column's own state: a captain who is hired but does not appear on the
             // HUD is either idle, shipless, or past the number of panels the window has room for,
@@ -1452,8 +1513,10 @@ class PortRoyaleGame(
      *  declining isn't free information either way, the ship just moves on like it would after
      *  any other miss. Reuses EventToastUI.showChoice rather than a bespoke screen. */
     private fun showEncounterChoice(ship: AiShip) {
+        closeHudWindows()
+        val plunder = if (ship.laden) " She rides low, with a raid's plunder aboard." else ""
         eventToastUI.showChoice(
-            "A ${ship.displayName} closes in! Will you fight, or try to sail on?",
+            "A ${ship.displayName} closes in!$plunder Will you fight, or try to sail on?",
             ToastIcon.Debt,
             "Fight",
             { world.startAiCombat(ship) },
@@ -1464,6 +1527,7 @@ class PortRoyaleGame(
 
     /** The game's half of a fight with the player - see GameWorld.startAiCombat for the world's. */
     private fun startAiCombat(ship: AiShip) {
+        closeHudWindows()
         gameMode = GameMode.COMBAT
         shipVisible = true
         AudioManager.playCombatMusic()
@@ -1652,8 +1716,10 @@ class PortRoyaleGame(
     }
 
     private fun drawRaidRegion() {
-        val raid = world.activeRaid ?: return
-        batch.color = RAID_REGION_TINT
+        // Only once the band is there. The patch used to appear while it was still gathering at
+        // the other end of the sea.
+        val raid = world.raids.active?.takeIf { it.announced } ?: return
+        batch.color = if (raid.kind == RaidKind.SIEGE) SIEGE_TINT else RAID_REGION_TINT
         batch.draw(
             radialTexture,
             raid.centre.x - raid.radius, raid.centre.y - raid.radius,
@@ -1672,16 +1738,18 @@ class PortRoyaleGame(
     }
 
     private fun drawRaidLabel() {
-        val raid = world.activeRaid ?: return
+        val raid = world.raids.active?.takeIf { it.announced } ?: return
         val scale = portLabelWorldHeight() * RAID_LABEL_SCALE / portLabelBaseLineHeight
         portLabelFont.data.setScale(scale)
         portLabelFont.color = RAID_LABEL_COLOR
-        val text = "Pirate activity"
+        val text = if (raid.kind == RaidKind.SIEGE) "Under siege" else "Pirate activity"
         val layout = GlyphLayout(portLabelFont, text)
+        // Over the roofs of the besieged town, or at the top of the stretch of sea.
+        val town = resolvedPorts.firstOrNull { it.port.name == raid.portA }?.worldPos?.takeIf { raid.kind == RaidKind.SIEGE }
         portLabelFont.draw(
             batch, text,
-            raid.centre.x - layout.width / 2f,
-            raid.centre.y + raid.radius - layout.height
+            (town?.x ?: raid.centre.x) - layout.width / 2f,
+            if (town != null) town.y + PORT_ICON_HEIGHT * 0.6f + layout.height * 1.6f else raid.centre.y + raid.radius - layout.height
         )
         portLabelFont.color = Color.BLACK
     }

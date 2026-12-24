@@ -37,6 +37,8 @@ class CaptainStatusUI(private val player: Player, private val onBack: () -> Unit
     private lateinit var confirmRouteButton: TextButton
     private lateinit var routeHint: Label
     private var captain: Captain? = null
+    /** The captain this was opened for is not in the player's service any more. */
+    val isAboutNobody: Boolean get() = captain?.let { it !in player.captains } == true
     private lateinit var recallButton: TextButton
     private var pendingPortB = ""
     /** Why the last "Confirm New Route" was refused; empty otherwise. */

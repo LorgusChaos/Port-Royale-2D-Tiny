@@ -9,6 +9,8 @@ import com.portroyale.tiny.world.Ports
 
 private const val MAINTENANCE_FOULING_THRESHOLD = 0.5f
 private const val MAINTENANCE_HULL_FRACTION_THRESHOLD = 0.2f
+/** How far ahead of the clock a passage that is held up is kept: a few seconds. */
+private const val WAITING_GAME_MINUTES = 0.5f
 
 /**
  * Everything about what a hired captain actually DOES each leg of their route, plus the hire/
@@ -27,7 +29,8 @@ object FleetSimulation {
      *  and route, paying the hire cost and stocking the ship's hold for the first A->B leg.
      *  Returns false (spending nothing) if the player can't afford it or the ship isn't actually
      *  free. [distanceBetween] is a sea-route distance lookup (see PortRoyaleGame.fleetSeaDistance)
-     *  - injected rather than imported so this stays free of any map/pathfinding dependency. */
+     *  - injected rather than imported so this stays free of any map/pathfinding dependency. So is
+     *  [holdsUp]: whether pirates off either port keep a ship in - see Raids. */
     fun hire(
         player: Player,
         candidate: Captain,
@@ -35,7 +38,8 @@ object FleetSimulation {
         portA: String,
         portB: String,
         currentGameMinutes: Float,
-        distanceBetween: (String, String) -> Float
+        distanceBetween: (String, String) -> Float,
+        holdsUp: (String, String) -> Boolean = { _, _ -> false }
     ): Boolean {
         val cost = Captain.hireCost(player.captains.size)
         val ship = player.ownedShips.find { it.id == shipId } ?: return false
@@ -48,6 +52,7 @@ object FleetSimulation {
         player.captains.add(candidate)
         attemptBuy(player, candidate, ship, portA, portB)
         departFor(candidate, ship, currentGameMinutes, distanceBetween)
+        if (holdsUp(portA, portB)) waitInPort(candidate, portB, currentGameMinutes)
         return true
     }
 
@@ -60,7 +65,8 @@ object FleetSimulation {
         portA: String,
         portB: String,
         currentGameMinutes: Float,
-        distanceBetween: (String, String) -> Float
+        distanceBetween: (String, String) -> Float,
+        holdsUp: (String, String) -> Boolean = { _, _ -> false }
     ): Boolean {
         val ship = player.ownedShips.find { it.id == shipId } ?: return false
         if (!isShipFree(player, ship.id)) return false
@@ -74,6 +80,7 @@ object FleetSimulation {
         captain.headingToB = true
         attemptBuy(player, captain, ship, portA, portB)
         departFor(captain, ship, currentGameMinutes, distanceBetween)
+        if (holdsUp(portA, portB)) waitInPort(captain, portB, currentGameMinutes)
         return true
     }
 
@@ -129,10 +136,24 @@ object FleetSimulation {
      *  here: a captain's ship has a real on-screen position (see PortRoyaleGame.
      *  fleetShipTransform), so whether they run into trouble, and whether they see it coming
      *  early enough to avoid it, is resolved by real proximity to real AI ships - see
-     *  PortRoyaleGame.updateFleetEncounters/loseCaptain. */
-    fun update(player: Player, currentGameMinutes: Float, distanceBetween: (String, String) -> Float) {
+     *  PortRoyaleGame.updateFleetEncounters/loseCaptain.
+     *
+     *  [holdsUp] says whether a passage between two ports had better wait - see Raids. */
+    fun update(
+        player: Player,
+        currentGameMinutes: Float,
+        distanceBetween: (String, String) -> Float,
+        holdsUp: (String, String) -> Boolean = { _, _ -> false }
+    ) {
         val active = player.captains.filter { !it.isIdle }
         for (captain in active) {
+            // In port, and nothing less: a leg laid afresh at sea, round some pirate, begins this
+            // very moment too, and that captain has no harbour to wait in.
+            if (captain.shelterPort.isEmpty() && captain.isInPort(currentGameMinutes)) {
+                val from = if (captain.headingToB) captain.portA else captain.portB
+                val to = if (captain.headingToB) captain.portB else captain.portA
+                if (holdsUp(from, to)) waitInPort(captain, to, currentGameMinutes)
+            }
             if (captain.shelterPort.isNotEmpty() && !captain.sheltering) {
                 if (currentGameMinutes < captain.arrivesAtGameMinutes) continue
                 val ship = player.ownedShips.find { it.id == captain.shipId } ?: continue
@@ -152,6 +173,14 @@ object FleetSimulation {
             val stay = GameClock.realSecondsToGameMinutes(PortStay.roll())
             departFor(captain, ship, currentGameMinutes + stay, distanceBetween)
         }
+    }
+
+    /** Puts off a passage that has not begun by as long as it takes: the leg stays on the clock,
+     *  only always a moment further ahead. */
+    private fun waitInPort(captain: Captain, to: String, currentGameMinutes: Float) {
+        captain.arrivesAtGameMinutes =
+            maxOf(captain.arrivesAtGameMinutes, currentGameMinutes + captain.legDurationGameMinutes + WAITING_GAME_MINUTES)
+        captain.lastReport = "${captain.name} has put off the passage to $to while the pirates are about."
     }
 
     /** A captain's ship (and cargo, and the captain themselves) didn't survive an encounter - see
@@ -284,11 +313,12 @@ object FleetSimulation {
             return
         }
 
-        repeat(captain.cargoUnits) { MarketState.onSell(port, good) }
+        val help = (0 until captain.cargoUnits).fold(0f) { sum, _ -> sum + MarketState.onSell(port, good) }
         player.gold += proceeds
         // A captain's sale takes exactly the same side the player's own would - otherwise the
         // fleet would be a way to trade without ever answering for it (see Player.recordSale).
         player.recordSale(factionAt(port), proceeds)
+        player.recordHelp(factionAt(port), help)
         val profit = proceeds - captain.cargoCostTotal
         captain.totalProfit += profit
         captain.lastReport =
@@ -311,6 +341,7 @@ object FleetSimulation {
         var bestMarginPerUnit = 0
 
         for (good in Good.entries) {
+            if (!MarketState.sells(port, good)) continue
             val margin = unitSellPrice(destPort, good, captain, sellMultiplier) -
                 unitBuyPrice(port, good, captain, buyMultiplier)
             if (margin > bestMarginPerUnit) {

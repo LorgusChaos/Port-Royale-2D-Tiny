@@ -6,6 +6,7 @@ import com.portroyale.tiny.factions.REPUTATION_MAX
 import com.portroyale.tiny.factions.REPUTATION_MIN
 import com.portroyale.tiny.factions.RIVAL_PENALTY_RATIO
 import com.portroyale.tiny.factions.ReputationTier
+import com.portroyale.tiny.factions.STANDING_FOR_REBUILDING
 import com.portroyale.tiny.factions.reputationTier
 import com.portroyale.tiny.ships.ShipCondition
 import com.portroyale.tiny.ships.ShipType
@@ -14,6 +15,9 @@ import com.portroyale.tiny.ships.effectiveMaxDamage
 import com.portroyale.tiny.ships.effectiveManeuverability
 import com.portroyale.tiny.ships.effectiveMinDamage
 import com.portroyale.tiny.ships.effectiveSpeed
+
+/** What adding up many small parts of a point of standing may be short by. */
+private const val ROUNDING = 0.001f
 
 // TODO balance: bumped for testing so Brigantine/Galleon are affordable without a long grind;
 // revisit for real economy balance once the core loop is confirmed working.
@@ -362,12 +366,24 @@ class Player(var gold: Int = 10000) {
         }
     }
 
+    /**
+     * Books the player's part in rebuilding a plundered town: [share] of all the wood it asked for,
+     * as [MarketState.onSell] reports it. The town's owner is the better disposed for it, and nobody
+     * else minds.
+     */
+    fun recordHelp(owner: Faction?, share: Float) {
+        if (owner == null || share <= 0f) return
+        applyReputationDelta(owner, share * STANDING_FOR_REBUILDING)
+    }
+
     /** Applies a fractional reputation change, carrying the leftover to the next sale. Without
      *  this a 500g sale would round to zero and small hand-made trades would count for nothing
      *  at all, while a captain's bulk sale counted fully. */
     private fun applyReputationDelta(faction: Faction, delta: Float) {
         val carried = (reputationRemainder[faction] ?: 0f) + delta
-        val whole = carried.toInt() // truncates toward zero, so the remainder keeps delta's sign
+        // Truncates toward zero, so the remainder keeps delta's sign - but a hair short of a whole
+        // point is a whole point, or twenty-five parts of five would come to four.
+        val whole = (carried + if (carried > 0f) ROUNDING else -ROUNDING).toInt()
         reputationRemainder[faction] = carried - whole
         if (whole != 0) adjustReputation(faction, whole)
     }

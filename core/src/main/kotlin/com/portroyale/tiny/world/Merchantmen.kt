@@ -6,6 +6,7 @@ import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.economy.Market
 import com.portroyale.tiny.economy.MarketState
+import kotlin.math.exp
 
 /** How near a trader has to come to a port's approach to have made it. Wider than a turning circle,
  *  so that a hull that fetched up beside the mark does not go round again for the last few units. */
@@ -23,6 +24,11 @@ private const val HARBOUR_MOUTH_PATIENCE = 10f
 private const val COURSE_RETRY_SECONDS = 0.5f
 /** How many lost cargoes are remembered, for the taverns to talk about. */
 private const val LOST_CARGOES_KEPT = 8
+/** How long a bargain counts towards what a port has lately turned over: it fades over this. */
+private const val TURNOVER_MEMORY_SECONDS = 30 * 60f
+/** How much better a venture wood is where a town is rebuilding. The cheapest good there is never
+ *  pays like silver, and without this the traders would leave the town in ruins. */
+private const val BUILDING_CALL = 3f
 
 /** A ship lying in port, and how much longer. Below zero it is ready and waiting for clear water. */
 class ShipInPort(val ship: AiShip, val port: ResolvedPort, var secondsLeft: Float)
@@ -48,6 +54,20 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
 
     /** The latest cargoes to go down, oldest first. */
     val lostCargoes = mutableListOf<LostCargo>()
+
+    /** What the merchantmen have landed and loaded at each port of late, in gold, by port. */
+    val turnover = mutableMapOf<String, Float>()
+
+    /** How much of the world's trade goes through [port] just now, 1 for an even share of it. It is
+     *  what draws the pirates - see [Raids]. */
+    fun bustle(port: ResolvedPort): Float {
+        val all = turnover.values.sum()
+        return if (all <= 0f) 1f else (turnover[port.port.name] ?: 0f) / all * world.ports.size
+    }
+
+    private fun count(port: ResolvedPort, good: Good) {
+        turnover.merge(port.port.name, MarketState.lotSellPrice(port.port.name, good), Float::plus)
+    }
 
     /** Traders that made port this tick. They go in once every ship has had its turn: taking one
      *  off the list of ships in the middle of walking it would skip the next. */
@@ -128,6 +148,7 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
         events.shipEnteredPort(ship, port)
         if (ship.boundFor == port.port.name) {
             ship.hold?.let { good ->
+                count(port, good)
                 MarketState.onTraderLands(port.port.name, good)
                 events.cargoLanded(port, good)
             }
@@ -138,8 +159,11 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
     }
 
     /** One tick for the ships in port: those that have done their business put to sea, one at a
-     *  time through the harbour mouth. */
+     *  time through the harbour mouth. While pirates lie off a town, whoever is in it stays in it,
+     *  and whoever is bound for it stays where they are. */
     fun update(delta: Float) {
+        val fades = exp(-delta / TURNOVER_MEMORY_SECONDS)
+        turnover.replaceAll { _, gold -> gold * fades }
         val each = inPort.iterator()
         while (each.hasNext()) {
             val berth = each.next()
@@ -148,6 +172,10 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             ship.position.set(berth.port.approachPoint)
             world.repairInHomeWaters(ship, delta)
             if (berth.secondsLeft > 0f) continue
+            if (world.raids.holdsUp(berth.port.port.name, ship.boundFor)) {
+                berth.secondsLeft = 0f
+                continue
+            }
             val busy = world.aiShips.any { it.position.dst(ship.position) < WorldScale.HULL_CLEARANCE }
             if (busy && berth.secondsLeft > -HARBOUR_MOUTH_PATIENCE) continue
             if (ship.retargetCooldown > 0f) {
@@ -175,11 +203,14 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
     private fun setOut(ship: AiShip, from: ResolvedPort): Boolean {
         if (world.routeBudget <= 0) return false
         val venture = pickVenture(ship, from)
-        val to = venture?.to ?: world.weightedPort(ship) ?: return false
+        val to = venture?.to ?: world.weightedPort(ship)?.takeIf { it.port.name != world.raids.besieged } ?: return false
         if (!layCourse(ship, to)) return false
         ship.boundFor = to.port.name
         ship.hold = venture?.good
-        venture?.let { MarketState.onTraderLoads(from.port.name, it.good) }
+        venture?.let {
+            count(from, it.good)
+            MarketState.onTraderLoads(from.port.name, it.good)
+        }
         return true
     }
 
@@ -204,6 +235,8 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
      * Worth is the margin on a lot for the time the voyage takes, less for ports far from home and
      * more for a big town, which draws trade for its own sake. Mostly under the ship's own flag;
      * now and then anywhere at all, by the same chance that takes a warship into foreign waters.
+     * Nobody sets out for a town with pirates lying off it, and one that is rebuilding calls for
+     * wood louder than the price alone would.
      */
     private fun pickVenture(ship: AiShip, from: ResolvedPort): Venture? {
         val own = ship.faction?.takeIf { GameRandom.nextFloat() >= FOREIGN_PORT_CHANCE }
@@ -211,13 +244,15 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             ?.takeIf { it.size > 1 }
         val ventures = ArrayList<Venture>()
         for (to in own ?: world.ports) {
-            if (to === from) continue
+            if (to === from || to.port.name == world.raids.besieged) continue
             val passage = to.approachPoint.dst(from.approachPoint) * PASSAGE_DETOUR / ship.speed + USUAL_STAY_SECONDS
             val fromHome = 1f + to.approachPoint.dst(ship.anchor) / HOME_WATERS_SCALE
             val draw = Market.townSize(to.port.name).scale / (passage * fromHome * fromHome)
+            val building = MarketState.woodWanted(to.port.name) > 0f
             for (good in Good.entries) {
                 val margin = MarketState.lotSellPrice(to.port.name, good) - MarketState.lotBuyPrice(from.port.name, good)
-                if (margin > 0f) ventures.add(Venture(to, good, margin * draw))
+                val call = if (building && good == Good.WOOD) BUILDING_CALL else 1f
+                if (margin > 0f && MarketState.sells(from.port.name, good)) ventures.add(Venture(to, good, margin * draw * call))
             }
         }
         if (ventures.isEmpty()) return null

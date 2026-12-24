@@ -18,6 +18,10 @@ import com.portroyale.tiny.world.GameClock
 import com.portroyale.tiny.world.GameWorld
 import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.MapProjection
+import com.portroyale.tiny.world.RaidEnding
+import com.portroyale.tiny.world.RaidKind
+import com.portroyale.tiny.world.RaidOutcome
+import com.portroyale.tiny.world.RaidPhase
 import com.portroyale.tiny.world.ResolvedPort
 import com.portroyale.tiny.world.ShipInPort
 import com.portroyale.tiny.world.TavernTalk
@@ -91,7 +95,7 @@ class WorldSaveTest {
     private fun step(world: GameWorld, ticks: Int) = repeat(ticks) {
         world.routeBudget = 6
         world.updateAiShips(TICK)
-        world.updateRaids(TICK)
+        world.raids.update(TICK)
     }
 
     /** A world well into a game, with every kind of state a save has to carry. */
@@ -107,9 +111,9 @@ class WorldSaveTest {
         assertTrue(FleetSimulation.hire(player, captain, sloopId, "Havana", "Portobelo", GameClock.totalGameMinutes, world::fleetSeaDistance))
 
         step(world, 120)
-        world.secondsUntilNextRaid = 0f
+        world.raids.quietLeft = 0f
         step(world, 1)
-        assertNotNull(world.activeRaid, "no raid to save")
+        assertNotNull(world.raids.active, "no raid to save")
         step(world, 40)
 
         // Every reference kind, set outright so the test never depends on one happening.
@@ -120,7 +124,7 @@ class WorldSaveTest {
         s[4].pursuingCaptain = captain
         s[6].avoidedThreat = s[7]
         s[8].currentHull = s[8].maxHull / 2
-        world.navalEscalation[Faction.SPAIN] = 2
+        world.raids.navalEscalation[Faction.SPAIN] = 2
         assertTrue(world.setCourse(port("Havana").approachPoint, port("Havana")))
         world.huntedShip = s[9]
         world.fleetShipTransform(captain)
@@ -158,7 +162,8 @@ class WorldSaveTest {
         "outbound" to ship.outbound, "attackCooldown" to ship.attackCooldown, "avoidedThreat" to ship.avoidedThreat?.id,
         "threatCheckCooldown" to ship.threatCheckCooldown, "giveUpCooldown" to ship.giveUpCooldown,
         "isPursuing" to ship.isPursuing, "pursuingCaptain" to ship.pursuingCaptain?.name,
-        "pursuitBlockedFor" to ship.pursuitBlockedFor, "hold" to ship.hold, "boundFor" to ship.boundFor
+        "pursuitBlockedFor" to ship.pursuitBlockedFor, "hold" to ship.hold, "boundFor" to ship.boundFor,
+        "laden" to ship.laden
     )
 
     /** The fields where two fleets differ, ship by ship - readable where a whole-list diff is not. */
@@ -246,11 +251,12 @@ class WorldSaveTest {
     fun `a raid comes back at the same stage, on the same clock, with the same ships`() {
         GameRandom.withSeed(SEED) {
             val world = busyWorld()
-            val raid = world.activeRaid!!
+            val raid = world.raids.active!!
 
             val back = roundTrip(world)
-            val again = assertNotNull(back.activeRaid, "the raid was lost")
+            val again = assertNotNull(back.raids.active, "the raid was lost")
 
+            assertEquals(raid.kind, again.kind)
             assertEquals(raid.label, again.label)
             assertEquals(raid.phase, again.phase)
             assertEquals(raid.secondsRemaining, again.secondsRemaining)
@@ -260,11 +266,12 @@ class WorldSaveTest {
             assertEquals(raid.responseSent, again.responseSent)
             assertEquals(raid.centre, again.centre)
             assertEquals(raid.rallyPoint, again.rallyPoint)
-            assertEquals(raid.band.map { it.id }, again.band.map { it.id })
+            // Whoever has gone down since the band was called up is on its list still, and not at sea.
+            assertEquals(raid.band.filter { it in world.aiShips }.map { it.id }, again.band.map { it.id })
             assertEquals(raid.displacedAnchors.mapKeys { it.key.id }, again.displacedAnchors.mapKeys { it.key.id })
             assertTrue(again.band.all { member -> back.aiShips.any { it === member } }, "the band is made of copies")
-            assertEquals(world.secondsUntilNextRaid, back.secondsUntilNextRaid)
-            assertEquals(mapOf(Faction.SPAIN to 2), back.navalEscalation.toMap())
+            assertEquals(world.raids.quietLeft, back.raids.quietLeft)
+            assertEquals(mapOf(Faction.SPAIN to 2), back.raids.navalEscalation.toMap())
         }
     }
 
@@ -315,8 +322,71 @@ class WorldSaveTest {
 
             val diff = differences(world.aiShips, back.aiShips)
             assertTrue(diff.isEmpty(), diff.take(12).joinToString("\n"))
-            assertEquals(world.activeRaid?.phase, back.activeRaid?.phase)
-            assertEquals(world.activeRaid?.secondsRemaining, back.activeRaid?.secondsRemaining)
+            assertEquals(world.raids.active?.phase, back.raids.active?.phase)
+            assertEquals(world.raids.active?.secondsRemaining, back.raids.active?.secondsRemaining)
+        }
+    }
+
+    @Test
+    fun `a siege, the pirates' spirits, new walls and what became of the last raid come back`() {
+        GameRandom.withSeed(SEED) {
+            val world = busyWorld()
+            world.raids.active!!.releaseAll()
+            world.raids.besiege(port("Nassau"))
+            val raid = world.raids.active!!
+            raid.phase = RaidPhase.STORMING
+            raid.markAnnounced()
+            raid.told = true
+            raid.prizes = 2
+            world.raids.daring = 1.75f
+            world.raids.walls["Cartagena"] = 1234f
+            world.raids.rebuilding += "Campeche"
+            world.raids.latest = RaidOutcome(RaidKind.LANE, "Havana", "Nassau", RaidEnding.LADEN, 17f)
+            world.merchantmen.turnover["Havana"] = 640f
+            val laden = world.aiShips.first { it.role == AiShipRole.PIRATE && it !in raid.band }.also { it.laden = true }
+            world.tavernTalk.told = listOf(TavernTalk.News(TavernTalk.Kind.GLUT, "Veracruz", Good.SILVER, lasting = true))
+
+            val back = roundTrip(world)
+
+            val again = assertNotNull(back.raids.active, "the siege was lifted by a save")
+            assertEquals("Nassau", back.raids.besieged)
+            assertEquals(listOf<Any>(RaidKind.SIEGE, "Nassau", 2, true), listOf<Any>(again.kind, again.label, again.prizes, again.told))
+            assertEquals(1.75f, back.raids.daring)
+            assertEquals(mapOf("Cartagena" to 1234f), back.raids.walls.toMap())
+            assertEquals(setOf("Campeche"), back.raids.rebuilding.toSet())
+            val past = assertNotNull(back.raids.latest)
+            assertEquals(
+                listOf<Any>(RaidKind.LANE, "Havana", "Nassau", RaidEnding.LADEN, 17f),
+                listOf<Any>(past.kind, past.portA, past.portB, past.ending, past.atGameMinutes)
+            )
+            assertEquals(world.merchantmen.turnover.toMap(), back.merchantmen.turnover.toMap())
+            val rider = back.aiShips.first { it.id == laden.id }
+            assertEquals(laden.goldReward, rider.goldReward)
+            assertEquals(laden.worth, rider.worth, "three times as much again")
+            assertTrue(back.tavernTalk.told.single().lasting)
+        }
+    }
+
+    @Test
+    fun `a save from before raids had causes goes on with its raid and pirates in ordinary spirits`() {
+        GameRandom.withSeed(SEED) {
+            val world = busyWorld()
+            val json = SaveManager.toJson(GameSaveData().also { it.world = WorldSave.capture(world, player) })
+            // What such a save looks like: none of the names M17b brought.
+            val old = SaveManager.fromJson(json).world!!
+            old.raid.kind = RaidSaveEntry().kind
+            old.raid.portB = "Havana"
+            old.pirateDaring = WorldSaveData().pirateDaring
+            old.latestRaid = WorldSaveData().latestRaid
+            old.turnover = WorldSaveData().turnover
+
+            val back = GameWorld(worldMap, ports, player, Silent)
+            assertTrue(WorldSave.restore(old, back, player))
+
+            assertEquals(RaidKind.LANE, assertNotNull(back.raids.active).kind)
+            assertEquals(1f, back.raids.daring)
+            assertNull(back.raids.latest)
+            assertEquals(1f, back.merchantmen.bustle(port("Havana")))
         }
     }
 
@@ -356,7 +426,7 @@ class WorldSaveTest {
             val pursuer = back.aiShips.first { it.id == world.aiShips[4].id }
             assertNull(pursuer.pursuingCaptain)
             assertFalse(pursuer.isPursuing, "pursuing a captain who is not in the roster")
-            assertTrue(back.activeRaid!!.band.none { it.id == quarryId })
+            assertTrue(back.raids.active!!.band.none { it.id == quarryId })
             assertNull(back.destinationPort)
         }
     }

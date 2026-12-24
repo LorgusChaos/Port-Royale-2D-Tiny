@@ -4,6 +4,7 @@ import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
 import com.portroyale.tiny.world.GameClock
 import com.portroyale.tiny.world.PortStay
+import com.portroyale.tiny.world.Ports
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -840,5 +841,98 @@ class FleetSimulationTest {
         }
 
         assertTrue(legs < 40, "after twenty round trips the captain still sails the same hold back and forth: ${captain.lastReport}")
+    }
+
+    @Test
+    fun `a captain in port puts off a passage while it is held up, and then sails at once`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        var now = captain.arrivesAtGameMinutes
+        FleetSimulation.update(player, now, anyDistance)
+        assertTrue(captain.isInPort(now + 1f))
+        val leg = captain.legDurationGameMinutes
+
+        repeat(200) {
+            now += 0.25f
+            FleetSimulation.update(player, now, anyDistance) { from, to -> from == portB && to == portA }
+            assertTrue(captain.isInPort(now), "put to sea with pirates off the harbour")
+        }
+        assertTrue("put off" in captain.lastReport, captain.lastReport)
+        assertEquals(leg, captain.legDurationGameMinutes, "the passage has grown longer with waiting")
+
+        now += 1f
+        FleetSimulation.update(player, now, anyDistance)
+        assertFalse(captain.isInPort(now), "still in port with nothing to wait for")
+    }
+
+    @Test
+    fun `a captain already at sea is not called back`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        val arrival = captain.arrivesAtGameMinutes
+
+        FleetSimulation.update(player, arrival / 2f, anyDistance) { _, _ -> true }
+
+        assertEquals(arrival, captain.arrivesAtGameMinutes)
+    }
+
+    @Test
+    fun `a captain hired in a town with pirates off it waits for them to go`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance) { _, _ -> true }
+        val captain = player.captains.single()
+
+        var now = 0f
+        repeat(100) {
+            now += 0.05f
+            FleetSimulation.update(player, now, anyDistance) { _, _ -> true }
+            assertTrue(captain.isInPort(now), "hired, and straight out among the pirates")
+        }
+        FleetSimulation.recall(player, captain)
+        FleetSimulation.assign(player, captain, sloopId, portA, portB, now, anyDistance) { _, _ -> true }
+        assertTrue(captain.isInPort(now + 0.1f), "given a ship again, and straight out among the pirates")
+    }
+
+    /** Going round the pirates lays the leg afresh from where the ship is. That is no harbour. */
+    @Test
+    fun `a captain steering round pirates on the way to a besieged town keeps going`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        FleetSimulation.redirectCurrentLeg(captain, legMinutes = 30f, currentGameMinutes = 5f)
+
+        FleetSimulation.update(player, 5.01f, anyDistance) { _, _ -> true }
+
+        assertFalse(captain.isInPort(5.02f), "taken off the sea in the middle of a passage")
+        assertEquals(35f, captain.arrivesAtGameMinutes)
+
+        FleetSimulation.departForShelter(captain, "Nassau", legMinutes = 5f, currentGameMinutes = 6f)
+        FleetSimulation.update(player, 11.5f, anyDistance)
+        assertTrue(captain.sheltering)
+        FleetSimulation.resumeFromShelter(player, captain, 12f, anyDistance)
+        FleetSimulation.update(player, 12.01f, anyDistance) { from, _ -> from == portA }
+        assertFalse(captain.isInPort(12.02f), "kept in Nassau for the sake of a port he left long ago")
+    }
+
+    @Test
+    fun `a captain who brings a plundered town its wood is a credit to the player`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        MarketState.plunder(portB)
+        val wanted = MarketState.woodWanted(portB)
+        captain.cargoGood = Good.WOOD
+        captain.cargoUnits = 10
+        captain.cargoCostTotal = 0
+        val before = player.reputation.toMap()
+
+        FleetSimulation.update(player, captain.arrivesAtGameMinutes, anyDistance)
+
+        assertEquals(wanted - 10f, MarketState.woodWanted(portB), 0.001f)
+        val owner = Ports.ALL.first { it.name == portB }.faction
+        val gained = player.reputation.getValue(owner!!) + player.reputationRemainder.getValue(owner) - before.getValue(owner)
+        assertTrue(gained > 10f / wanted * 5f - 0.001f, "gained only $gained")
     }
 }

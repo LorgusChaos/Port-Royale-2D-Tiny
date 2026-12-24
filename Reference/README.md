@@ -16,6 +16,8 @@ Three neighbours, and the difference matters:
   what every hull looks like (including faction and pirate colours).
 - **[goods-and-economy.md](goods-and-economy.md)** — the ten goods, how a price is actually
   computed, standing with the four powers, warehouses, loans, captains.
+- **[raids.md](raids.md)** — when the pirates come and where, how a siege or a raid at sea ends, and
+  what becomes of a plundered town.
 
 ## How this stays true
 

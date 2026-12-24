@@ -45,6 +45,14 @@ owns all of it and is a process-wide singleton, which matters when writing tests
 A store goes back by itself to where the town keeps it: half the way in five minutes, nearly all
 of it in fifteen. That is today's level, not the one from before the sale.
 
+**A price with a reason to it lasts.** When a town's making or using of a good is far out of the
+ordinary it has a story - a new garrison wants cloth, the cane has failed - and the story lasts until
+all is as usual again: an hour or so, and half an hour after being told it still holds two times in
+three. The taverns tell it, and so does the line under the goods in the town's own market. A price
+without one is only what trade has done today, and is gone in ten minutes.
+
+Pirates can empty a store altogether: see [raids.md](raids.md).
+
 How much a trade moves it depends on the town. From half full, a price is on the floor after
 
 | Town | Units sold | Which |
@@ -69,9 +77,10 @@ At a port it goes in and is gone for 15 to 45 seconds, then comes out with anoth
 chased goes into any harbour and comes out with the cargo it had. One that is sunk is a cargo that
 never arrives.
 
-**Taverns** tell of it when asked: up to three things, true when they were heard — first the
-emptiest store on the whole sea, then shortages, gluts and lost cargoes, the nearer and the sorer the
-likelier. The same news goes round for ten minutes.
+**Taverns** tell of it when asked: up to three things, true when they were heard — first what the
+pirates are about, then the emptiest store on the whole sea, then shortages, gluts, bad years and lost
+cargoes, the nearer and the sorer the likelier. The news of the markets goes round for ten minutes;
+that of the pirates is always fresh.
 
 Icons are painted art in `assets/sprites/goods/`, named after the enum constant. The path is
 built at runtime, so `AssetIntegrityTest` cannot catch a missing one — the market screen will.

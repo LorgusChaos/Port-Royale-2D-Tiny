@@ -626,6 +626,9 @@ class SaveManagerTest {
         val data = GameSaveData()
         data.marketDemand["Havana|SPICES"] = 0.75f
         data.marketSigns["Havana"] = "SPICES|TOBACCO|SPICES"
+        data.marketSwings["Havana|CLOTH"] = "LIVELY"
+        data.marketWoodWanted["Nassau"] = 11.5f
+        data.marketWoodAsked["Nassau"] = 15f
         data.screen = ScreenSaveEntry().apply {
             port = "Havana"
             portScreen = "MARKET"
@@ -639,6 +642,8 @@ class SaveManagerTest {
 
         assertEquals(0.75f, back.marketDemand["Havana|SPICES"])
         assertEquals("SPICES|TOBACCO|SPICES", back.marketSigns["Havana"])
+        assertEquals("LIVELY", back.marketSwings["Havana|CLOTH"])
+        assertEquals(11.5f to 15f, back.marketWoodWanted["Nassau"] to back.marketWoodAsked["Nassau"])
         val screen = assertNotNull(back.screen)
         assertEquals(listOf<Any>("Havana", "MARKET", 2, true), listOf<Any>(screen.port, screen.portScreen, screen.speedStep, screen.paused))
         assertEquals(listOf(-1, 17), screen.messages.map { it.encounterShip })

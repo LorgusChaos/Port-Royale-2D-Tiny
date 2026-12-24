@@ -18,8 +18,9 @@ import com.portroyale.tiny.factions.sellPriceMultiplier
 import com.portroyale.tiny.world.Ports
 
 // Columns and row heights on the frame's design canvas. PortFrameArt.MARKET leaves 828x621 of
-// clear parchment between the stalls, and ten goods plus two header lines have to fit in it
-// without a scroll bar - no other screen here has one. 44 + 38 + 10x52 = 602 of the 621.
+// clear parchment between the stalls, and ten goods, two header lines and what there is to say of
+// the town have to fit in it without a scroll bar - no other screen here has one.
+// 40 + 32 + 10x49 + 54 = 616 of the 621.
 private const val BUY_PRICE_COL = 92f
 private const val BUY_COL = 120f
 private const val ICON_COL = 46f
@@ -28,13 +29,18 @@ private const val SELL_PRICE_COL = 92f
 private const val SELL_COL = 120f
 private const val HOLD_COL = 78f
 private const val CELL_PAD = 4f
-private const val HEADER_H = 44f
-private const val CAPTION_H = 38f
-private const val ROW_H = 52f
+private const val HEADER_H = 40f
+private const val CAPTION_H = 32f
+private const val ROW_H = 49f
 /** The painted Buy/Sell plates are 452x139, so their height follows from the column width - a
  *  plate stretched to a taller cell would just look stretched. */
 private const val BUTTON_H = 36f
 private const val BUTTON_FONT_SCALE = 0.72f
+/** The word or two under the goods on the town itself. As wide as the rows and no wider, or a long
+ *  one pushes the columns apart; two lines hold the longest there is. */
+private const val TOWN_LINE_W = BUY_PRICE_COL + BUY_COL + ICON_COL + NAME_COL + SELL_PRICE_COL + SELL_COL + HOLD_COL
+private const val TOWN_LINE_H = 54f
+private const val TOWN_LINE_FONT_SCALE = 0.8f
 private const val LIVE_TEXT_INTERVAL = 0.25f
 
 /** Goods market sub-screen: buy/sell one unit at a time. Price = port's historical bias x
@@ -43,8 +49,11 @@ private const val LIVE_TEXT_INTERVAL = 0.25f
  *  Selling also takes a side: it raises standing with this port's faction and lowers it with the
  *  other three (see Player.recordSale); buying is neutral. Drawn inside the market's own painted
  *  shopfront ([PortFrameArt.MARKET]) - the nameplate carries the port and the purse, the
- *  parchment carries the rows, and the frame's painted (X) returns to the hub. */
-class MarketUI(private val player: Player, private val onBack: () -> Unit) {
+ *  parchment carries the rows, and the frame's painted (X) returns to the hub.
+ *
+ *  Under the rows stands what [townNews] has to say of the port: pirates off the harbour, wood
+ *  wanted to rebuild, why a price will stay where it is. Nothing at all on an ordinary day. */
+class MarketUI(private val player: Player, private val townNews: (String) -> String?, private val onBack: () -> Unit) {
 
     val stage = Stage(UiScale.viewport())
 
@@ -52,6 +61,7 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
     private val frame = PortFrame(skin, PortFrameArt.MARKET) { leave() }
 
     private lateinit var standingLabel: Label
+    private lateinit var townLabel: Label
     private val buyPriceLabels = mutableMapOf<Good, Label>()
     private val sellPriceLabels = mutableMapOf<Good, Label>()
     private val holdLabels = mutableMapOf<Good, Label>()
@@ -132,7 +142,7 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
 
             val buyButton = frame.plateButton("Buy", "button_buy", BUTTON_FONT_SCALE) {
                 val price = buyPrice(good)
-                if (player.buy(good, price)) {
+                if (MarketState.sells(currentPort, good) && player.buy(good, price)) {
                     MarketState.onBuy(currentPort, good)
                     // Buying takes no side and so moves no reputation - see Player.recordSale.
                     AudioManager.playCoins()
@@ -160,7 +170,7 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
             val sellButton = frame.plateButton("Sell", "button_sell", BUTTON_FONT_SCALE) {
                 val price = sellPrice(good)
                 if (player.sell(good, price)) {
-                    MarketState.onSell(currentPort, good)
+                    player.recordHelp(portFaction, MarketState.onSell(currentPort, good))
                     player.recordSale(portFaction, price)
                     AudioManager.playCoins()
                 }
@@ -172,6 +182,11 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
             holdLabels[good] = holdLabel
             panel.add(holdLabel).width(HOLD_COL).height(ROW_H).row()
         }
+
+        townLabel = frame.bodyLabel(Align.center)
+        townLabel.setFontScale(TOWN_LINE_FONT_SCALE)
+        townLabel.setWrap(true)
+        panel.add(townLabel).colspan(columns).width(TOWN_LINE_W).height(TOWN_LINE_H).row()
 
         frame.content.add(panel).grow()
     }
@@ -210,8 +225,9 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
                 player.ship.name
             }
         )
+        townLabel.setText(townNews(currentPort) ?: "")
         for (good in Good.entries) {
-            buyPriceLabels.getValue(good).setText(buyPrice(good).toString())
+            buyPriceLabels.getValue(good).setText(if (MarketState.sells(currentPort, good)) buyPrice(good).toString() else "-")
             sellPriceLabels.getValue(good).setText(sellPrice(good).toString())
             val held = player.cargo[good] ?: 0
             holdLabels.getValue(good).setText("x$held")

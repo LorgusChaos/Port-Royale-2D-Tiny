@@ -14,6 +14,9 @@ import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.NavMode
 import com.portroyale.tiny.world.PirateRaid
 import com.portroyale.tiny.world.PirateVoyage
+import com.portroyale.tiny.world.RaidEnding
+import com.portroyale.tiny.world.RaidKind
+import com.portroyale.tiny.world.RaidOutcome
 import com.portroyale.tiny.world.RaidPhase
 import com.portroyale.tiny.world.SeaEventPoint
 import com.portroyale.tiny.world.SeaEventType
@@ -44,6 +47,13 @@ class WorldSaveData {
     var raid: RaidSaveEntry = RaidSaveEntry()
     var secondsUntilNextRaid: Float = 0f
     var navalEscalation: MutableMap<String, Int> = mutableMapOf()
+    /** What the pirates are in the mood for, and the towns with new walls. Absent from a save from
+     *  before raids had causes, which goes on with pirates in ordinary spirits. */
+    var pirateDaring: Float = 1f
+    var walls: MutableMap<String, Float> = mutableMapOf()
+    var rebuilding: Array<String> = emptyArray()
+    /** How the latest raid came out; [RaidOutcomeSaveEntry.ending] is "" when there has been none. */
+    var latestRaid: RaidOutcomeSaveEntry = RaidOutcomeSaveEntry()
     var seaEvents: MutableList<SeaEventSaveEntry> = mutableListOf()
     var huntedShipId: Int = -1
     var navMode: String = NavMode.MANUAL.name
@@ -58,6 +68,7 @@ class WorldSaveData {
     var knowsTrade: Boolean = false
     var inPort: MutableList<ShipInPortSaveEntry> = mutableListOf()
     var lostCargoes: MutableList<LostCargoSaveEntry> = mutableListOf()
+    var turnover: MutableMap<String, Float> = mutableMapOf()
     var tavernNews: MutableList<TavernNewsSaveEntry> = mutableListOf()
     /** When that news was heard, in game minutes; -1 before anyone asked. */
     var tavernToldAt: Float = -1f
@@ -83,6 +94,15 @@ class TavernNewsSaveEntry {
     var port: String = ""
     var good: String = ""
     var utmost: Boolean = false
+    var lasting: Boolean = false
+}
+
+class RaidOutcomeSaveEntry {
+    var kind: String = ""
+    var portA: String = ""
+    var portB: String = ""
+    var ending: String = ""
+    var atGameMinutes: Float = 0f
 }
 
 class AiShipSaveEntry {
@@ -136,9 +156,14 @@ class AiShipSaveEntry {
     /** What a trader has aboard and the port it is for; "" for neither. */
     var hold: String = ""
     var boundFor: String = ""
+    var laden: Boolean = false
 }
 
 class RaidSaveEntry {
+    /** Every raid was one on a lane before towns were besieged. */
+    var kind: String = RaidKind.LANE.name
+    var prizes: Int = 0
+    var told: Boolean = false
     var portA: String = ""
     var portB: String = ""
     var centre: FloatArray = FloatArray(0)
@@ -184,12 +209,25 @@ object WorldSave {
         data.version = WORLD_SAVE_VERSION
         data.nextShipId = AiShip.nextId
         data.ships = world.aiShips.map { capture(it, player) }.toMutableList()
-        world.activeRaid?.let { raid ->
+        val raids = world.raids
+        raids.active?.let { raid ->
             data.hasRaid = true
             data.raid = capture(raid)
         }
-        data.secondsUntilNextRaid = world.secondsUntilNextRaid
-        data.navalEscalation = world.navalEscalation.entries.associate { it.key.name to it.value }.toMutableMap()
+        data.secondsUntilNextRaid = raids.quietLeft
+        data.navalEscalation = raids.navalEscalation.entries.associate { it.key.name to it.value }.toMutableMap()
+        data.pirateDaring = raids.daring
+        data.walls = raids.walls.toMutableMap()
+        data.rebuilding = raids.rebuilding.toTypedArray()
+        raids.latest?.let { past ->
+            data.latestRaid = RaidOutcomeSaveEntry().apply {
+                kind = past.kind.name
+                portA = past.portA
+                portB = past.portB
+                ending = past.ending.name
+                atGameMinutes = past.atGameMinutes
+            }
+        }
         data.seaEvents = world.seaEventSlots.map { slot ->
             SeaEventSaveEntry().apply {
                 point = point(slot.point?.position)
@@ -245,12 +283,7 @@ object WorldSave {
         restoreTrade(data, world)
         world.pendingEncounter = byId[data.pendingEncounterId]
 
-        world.activeRaid = if (data.hasRaid) restoreRaid(data.raid, byId) else null
-        world.secondsUntilNextRaid = data.secondsUntilNextRaid
-        world.navalEscalation.clear()
-        for ((name, level) in data.navalEscalation) {
-            Faction.entries.firstOrNull { it.name == name }?.let { world.navalEscalation[it] = level }
-        }
+        restoreRaids(data, world, byId)
 
         world.seaEventSlots.forEachIndexed { index, slot ->
             val saved = data.seaEvents.getOrNull(index)
@@ -300,12 +333,14 @@ object WorldSave {
                 atGameMinutes = lost.atGameMinutes
             }
         }.toMutableList()
+        data.turnover = world.merchantmen.turnover.toMutableMap()
         data.tavernNews = world.tavernTalk.told.map { news ->
             TavernNewsSaveEntry().apply {
                 kind = news.kind.name
                 port = news.port
                 good = news.good.name
                 utmost = news.utmost
+                lasting = news.lasting
             }
         }.toMutableList()
         data.tavernToldAt = world.tavernTalk.toldAt ?: -1f
@@ -316,6 +351,8 @@ object WorldSave {
         val trade = world.merchantmen
         trade.inPort.clear()
         trade.lostCargoes.clear()
+        trade.turnover.clear()
+        trade.turnover.putAll(data.turnover)
         for (entry in data.inPort) {
             val ship = restoreShip(entry.ship) ?: continue
             val port = world.ports.firstOrNull { it.port.name == entry.port } ?: continue
@@ -327,7 +364,7 @@ object WorldSave {
         }
         world.tavernTalk.told = data.tavernNews.mapNotNull { entry ->
             val kind = TavernTalk.Kind.entries.firstOrNull { it.name == entry.kind } ?: return@mapNotNull null
-            goodNamed(entry.good)?.let { TavernTalk.News(kind, entry.port, it, entry.utmost) }
+            goodNamed(entry.good)?.let { TavernTalk.News(kind, entry.port, it, entry.utmost, entry.lasting) }
         }
         world.tavernTalk.toldAt = data.tavernToldAt.takeIf { it >= 0f }
         world.tavernTalk.lastCalls.clear()
@@ -358,7 +395,8 @@ object WorldSave {
         maxHull = ship.maxHull
         minDamage = ship.minDamage
         maxDamage = ship.maxDamage
-        goldReward = ship.goldReward
+        goldReward = ship.worth
+        laden = ship.laden
         tier = ship.tier
         maneuverability = ship.maneuverability
         position = point(ship.position)
@@ -459,6 +497,7 @@ object WorldSave {
         ship.pursuitBlockedFor = entry.pursuitBlockedFor
         ship.hold = goodNamed(entry.hold)
         ship.boundFor = entry.boundFor
+        ship.laden = entry.laden
         return ship
     }
 
@@ -467,9 +506,32 @@ object WorldSave {
         return null
     }
 
-    // --- the raid -----------------------------------------------------------------------------
+    // --- the raids ----------------------------------------------------------------------------
+
+    private fun restoreRaids(data: WorldSaveData, world: GameWorld, byId: Map<Int, AiShip>) {
+        val raids = world.raids
+        raids.active = if (data.hasRaid) restoreRaid(data.raid, byId) else null
+        raids.quietLeft = data.secondsUntilNextRaid
+        raids.daring = data.pirateDaring
+        raids.navalEscalation.clear()
+        for ((name, level) in data.navalEscalation) {
+            Faction.entries.firstOrNull { it.name == name }?.let { raids.navalEscalation[it] = level }
+        }
+        raids.walls.clear()
+        raids.walls.putAll(data.walls)
+        raids.rebuilding.clear()
+        raids.rebuilding.addAll(data.rebuilding)
+        val past = data.latestRaid
+        val ending = RaidEnding.entries.firstOrNull { it.name == past.ending }
+        val kind = RaidKind.entries.firstOrNull { it.name == past.kind }
+        raids.latest = if (ending == null || kind == null) null
+        else RaidOutcome(kind, past.portA, past.portB, ending, past.atGameMinutes)
+    }
 
     private fun capture(raid: PirateRaid) = RaidSaveEntry().apply {
+        kind = raid.kind.name
+        prizes = raid.prizes
+        told = raid.told
         portA = raid.portA
         portB = raid.portB
         centre = point(raid.centre)
@@ -506,8 +568,11 @@ object WorldSave {
             radius = entry.radius,
             secondsRemaining = entry.secondsRemaining,
             responseDelay = entry.responseDelay,
-            rallyPoint = rally
+            rallyPoint = rally,
+            kind = RaidKind.entries.firstOrNull { it.name == entry.kind } ?: RaidKind.LANE
         )
+        raid.prizes = entry.prizes
+        raid.told = entry.told
         raid.phase = RaidPhase.entries.firstOrNull { it.name == entry.phase } ?: RaidPhase.GATHERING
         if (entry.announced) raid.markAnnounced()
         if (entry.responseSent) raid.markResponseSent()

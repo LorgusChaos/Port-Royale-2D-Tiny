@@ -235,7 +235,7 @@ class MerchantmenTest {
             assertTrue(events.entered.isNotEmpty(), "five minutes and nobody made port")
             assertEquals(0f, GameClock.totalGameMinutes, "the calendar ran before the game began")
             assertTrue(events.toasts.isEmpty(), "messages before the game began: ${events.toasts}")
-            assertNull(world.activeRaid)
+            assertNull(world.raids.active)
         }
     }
 
@@ -245,5 +245,88 @@ class MerchantmenTest {
         trade.fillRoster()
         assertEquals(ports.size - 1, trade.inPort.size)
         assertTrue(trade.inPort.none { it.port.port.name == "Havana" })
+    }
+
+    // --- pirates off a town ----------------------------------------------------------------------
+
+    /** Pirates on station off [town], as a raid has them, without waiting for them to get there. */
+    private fun besiege(town: String): PirateRaid {
+        val raid = PirateRaid(
+            town, "", port(town).approachPoint.cpy(), 240f, 600f, 600f, port(town).approachPoint.cpy(), RaidKind.SIEGE
+        )
+        raid.phase = RaidPhase.RAIDING
+        world.raids.active = raid
+        return raid
+    }
+
+    @Test
+    fun `nothing puts out of a besieged town, or for one, until the pirates are gone`() {
+        GameRandom.withSeed(SEED) {
+            val inside = trader("Portobelo", hold = Good.SILVER, boundFor = "Portobelo")
+            val bound = trader("Cartagena", at = "Havana", hold = Good.SPICES, boundFor = "Portobelo")
+            step()
+            assertEquals(1, trade.inPort.size)
+            // The other has run into Havana from some trouble, with its cargo still for Portobelo.
+            world.aiShips -= bound
+            trade.inPort += ShipInPort(bound, port("Havana"), 1f)
+            besiege("Portobelo")
+
+            repeat(480) { step() }
+            assertTrue(inside !in world.aiShips, "out of a harbour with pirates lying off it")
+            assertTrue(bound !in world.aiShips, "off to a town under siege")
+
+            world.raids.active = null
+            assertTrue(waitFor(inside) < 20f)
+            assertTrue(waitFor(bound) < 20f)
+            assertEquals("Portobelo", bound.boundFor)
+        }
+    }
+
+    @Test
+    fun `no trader chooses a town under siege`() {
+        GameRandom.withSeed(SEED) {
+            // Everything Havana buys is dear there and dear only there: nobody would go elsewhere.
+            repeat(12) { for (good in Good.entries) MarketState.onTraderLoads("Havana", good) }
+            fun choices(): List<String> = List(30) {
+                val ship = trade.fitOut(port("Santiago de Cuba"))
+                trade.inPort += ShipInPort(ship, port("Santiago de Cuba"), 0f)
+                world.aiShips.clear()
+                waitFor(ship)
+                ship.boundFor
+            }
+            assertTrue("Havana" in choices(), "the sample has nothing to say")
+            besiege("Havana")
+            assertTrue("Havana" !in choices())
+        }
+    }
+
+    @Test
+    fun `a town that is rebuilding is brought its wood`() {
+        GameRandom.withSeed(SEED) {
+            world.spawnAiShips()
+            MarketState.plunder("Santo Domingo")
+            var minutes = 0
+            while (MarketState.woodWanted("Santo Domingo") > 0f && minutes < 110) {
+                repeat(240) { MarketState.update(TICK); step() }
+                minutes++
+            }
+            assertTrue(minutes < 90, "$minutes minutes, and it would have found the wood by itself in 120")
+        }
+    }
+
+    @Test
+    fun `what a port turns over is counted, and fades`() {
+        GameRandom.withSeed(SEED) {
+            assertEquals(1f, trade.bustle(port("Havana")), "nothing traded yet, and one port is ahead of the rest")
+            trader("Cartagena", at = "Havana", hold = Good.SPICES, boundFor = "Havana")
+            step()
+            assertEquals(ports.size.toFloat(), trade.bustle(port("Havana")), 0.001f)
+            assertEquals(0f, trade.bustle(port("Nassau")))
+
+            val before = trade.turnover.getValue("Havana")
+            trade.inPort.clear()
+            repeat(30 * 60 * 4) { trade.update(TICK) }
+            assertEquals(before / 2.718f, trade.turnover.getValue("Havana"), before * 0.01f)
+        }
     }
 }

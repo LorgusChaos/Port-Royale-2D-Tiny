@@ -54,6 +54,7 @@ private const val RECALL_W = 120f
 class TavernUI(
     private val player: Player,
     private val distanceBetween: (String, String) -> Float,
+    private val holdsUp: (String, String) -> Boolean,
     private val onBack: () -> Unit,
     private val onAskAround: (port: String) -> Unit
 ) {
@@ -269,9 +270,9 @@ class TavernUI(
         val hireButton = frame.button(if (isFresh) "Hire ${cost}g" else "Assign", fontScale = CARD_TEXT_SCALE) {
             val shipId = selectedShipId ?: return@button
             val ok = if (isFresh) {
-                FleetSimulation.hire(player, captain, shipId, currentPort, selectedPortB, GameClock.totalGameMinutes, distanceBetween)
+                FleetSimulation.hire(player, captain, shipId, currentPort, selectedPortB, GameClock.totalGameMinutes, distanceBetween, holdsUp)
             } else {
-                FleetSimulation.assign(player, captain, shipId, currentPort, selectedPortB, GameClock.totalGameMinutes, distanceBetween)
+                FleetSimulation.assign(player, captain, shipId, currentPort, selectedPortB, GameClock.totalGameMinutes, distanceBetween, holdsUp)
             }
             if (ok) {
                 AudioManager.playCoins()

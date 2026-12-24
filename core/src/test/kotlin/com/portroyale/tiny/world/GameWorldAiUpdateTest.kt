@@ -217,13 +217,14 @@ class GameWorldAiUpdateTest {
         // running from them, and that is another matter.
         GameRandom.withSeed(SEED) {
             world.shipPosition.set(ports.first().worldPos)
+            world.playerInPort = true
             world.spawnAiShips()
 
             val reports = watchdogReports {
                 var t = 0f
                 while (t < 3600f) {
                     world.routeBudget = ROUTES_PER_TICK
-                    world.updateSailing(TICK, TICK)
+                    world.update(TICK, TICK)
                     t += TICK
                 }
             }.filter { OUT_OF_HARBOUR in it }
@@ -456,10 +457,10 @@ class GameWorldAiUpdateTest {
         GameRandom.withSeed(SEED) {
             world.shipPosition.set(ports.first().worldPos)
             world.spawnAiShips()
-            world.secondsUntilNextRaid = 0f
+            world.raids.quietLeft = 0f
             world.routeBudget = ROUTES_PER_TICK
-            world.updateRaids(TICK)
-            val raid = assertNotNull(world.activeRaid, "no raid formed")
+            world.raids.update(TICK)
+            val raid = assertNotNull(world.raids.active, "no raid formed")
             val raider = raid.band.first()
 
             world.startAiCombat(raider)

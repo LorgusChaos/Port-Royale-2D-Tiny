@@ -180,6 +180,9 @@ object Market {
 /**
  * How big a town's stores are, and so how much trade it takes to move a price there: a full hold
  * that would sink a small harbour's price to the floor hardly shows in Havana. A rough grouping by
- * eye, not a census - one line to change per town.
+ * eye, not a census - one line to change per town. [woodToRebuild] is what a town of that size
+ * wants, in units, to put itself together again after the pirates have been in it.
  */
-enum class TownSize(val scale: Float) { SMALL(0.7f), MEDIUM(1f), LARGE(1.5f) }
+enum class TownSize(val scale: Float, val woodToRebuild: Float) {
+    SMALL(0.7f, 15f), MEDIUM(1f, 25f), LARGE(1.5f, 40f)
+}

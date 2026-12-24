@@ -61,28 +61,28 @@ class GameWorldNewWorldTest {
             val player = Player()
             val old = newWorld(player)
             old.shipPosition.set(ports.first { it.port.name == "Port Royal" }.approachPoint)
-            old.secondsUntilNextRaid = 0f
+            old.raids.quietLeft = 0f
             old.routeBudget = 6
-            old.updateRaids(TICK)
-            assertNotNull(old.activeRaid, "the first world never raised a raid to carry over")
+            old.raids.update(TICK)
+            assertNotNull(old.raids.active, "the first world never raised a raid to carry over")
             old.passengerDestination = ports.last()
             old.huntedShip = old.aiShips.first()
-            old.navalEscalation[Faction.SPAIN] = 2
+            old.raids.navalEscalation[Faction.SPAIN] = 2
             repeat(40) {
                 old.routeBudget = 6
                 old.updateAiShips(TICK)
-                old.updateRaids(TICK)
+                old.raids.update(TICK)
                 old.runWatchdog(TICK, TICK)
             }
 
             val next = newWorld(player)
 
-            assertNull(next.activeRaid, "the raid sailed on into the next game")
-            assertEquals(newWorld(Player()).secondsUntilNextRaid, next.secondsUntilNextRaid, "the raid clock is not a new game's")
+            assertNull(next.raids.active, "the raid sailed on into the next game")
+            assertEquals(newWorld(Player()).raids.quietLeft, next.raids.quietLeft, "the raid clock is not a new game's")
             assertNull(next.passengerDestination, "the castaway from the last game is still aboard")
             assertNull(next.huntedShip, "the last game's hunt is still on")
             assertNull(next.currentAiTarget)
-            assertTrue(next.navalEscalation.isEmpty(), "the navies remember the last game's raid")
+            assertTrue(next.raids.navalEscalation.isEmpty(), "the navies remember the last game's raid")
             assertTrue(next.fleetPaths.isEmpty())
             assertEquals(EXPECTED_FLEET, next.aiShips.size, "the new world's fleet is not a full one")
             assertTrue(next.aiShips.none { it in old.aiShips }, "a ship from the last game sails in the new one")

@@ -258,4 +258,41 @@ class GameWorldPlayerShipTest {
 
         assertTrue(world.shipPosition.dst(other.shipPosition) < 1f, "${world.shipPosition} against ${other.shipPosition}")
     }
+
+    // --- in port -----------------------------------------------------------------------------
+
+    @Test
+    fun `while the player lies in port the sea goes on, and nobody out there takes notice of them`() {
+        GameRandom.withSeed(SEED) {
+            val haven = port("Port Royal")
+            world.spawnAiShips()
+            world.arriveAtPort(haven)
+            world.shipPosition.set(haven.approachPoint)
+            assertTrue(world.playerInPort)
+            // A pirate too weak for the player's ship, near enough to run from it at sea.
+            player.loadState(player.gold, com.portroyale.tiny.ships.ShipTypes.GALLEON, emptyMap())
+            val pirate = world.aiShips.first { it.role == AiShipRole.PIRATE && it.tier < 5 }
+            pirate.position.set(waterAround(haven.approachPoint, 120f))
+            // And something in the water that only a hull at sea could pick up.
+            world.seaEventSlots.first().point = SeaEventPoint(world.shipPosition.cpy(), SeaEventType.CHEST_GOLD)
+            val gold = player.gold
+            val before = world.aiShips.associateWith { it.position.cpy() }
+
+            repeat(50) {
+                world.routeBudget = 6
+                world.update(TICK, TICK)
+            }
+
+            assertTrue(world.aiShips.count { it.position.dst(before[it] ?: it.position) > 1f } > 20, "the sea stood still")
+            assertEquals(gold, player.gold, "fished a chest out of the sea from the quay")
+            assertTrue(!pirate.isPursuing)
+            assertEquals(haven.approachPoint, world.shipPosition, "the ship has put to sea by itself")
+            assertEquals(0f, player.condition.fouling, "the hull fouls while the player reads the prices")
+
+            world.putToSea()
+            world.routeBudget = 6
+            world.update(TICK, TICK)
+            assertTrue(player.gold > gold, "at sea again, and the chest is still out of reach")
+        }
+    }
 }

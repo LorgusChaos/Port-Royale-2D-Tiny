@@ -28,6 +28,10 @@ const val REPUTATION_HOSTILE_THRESHOLD = -50
  *  design weight. */
 const val GOLD_PER_REPUTATION_POINT = 2000f
 
+/** Standing for bringing a plundered town the whole of the wood it rebuilds with - see
+ *  Player.recordHelp. */
+const val STANDING_FOR_REBUILDING = 5f
+
 /**
  * How much gentler the same sale is on the three factions NOT being sold to: each loses
  * `1/RIVAL_PENALTY_RATIO` of what the buyer gains.

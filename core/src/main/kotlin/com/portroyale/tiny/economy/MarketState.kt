@@ -3,6 +3,7 @@ package com.portroyale.tiny.economy
 import com.badlogic.gdx.math.MathUtils
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.world.Ports
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.sqrt
@@ -27,6 +28,25 @@ private const val DEMAND_SWING = 0.9f
 /** How long a swing lasts: about an hour, up or down. */
 private const val DEMAND_MEMORY_SECONDS = 3600f
 private const val DEMAND_STEP_SECONDS = 10f
+/** A swing this many times the usual one is worth a name, and keeps it until all is as usual again:
+ *  something has happened, and what it does to the price lasts an hour or so. Half an hour after
+ *  such a thing is told it is still so two times in three. */
+private const val SWING_NAMED_FROM = 1.8f
+private const val SWING_NAMED_UNTIL = 0f
+
+/** What a plundered town builds with. */
+private val TIMBER = Good.WOOD
+/** How many of its stores the raiders strip. */
+private const val STORES_PLUNDERED = 3
+/** A town still picking itself up fills its stores this much more slowly. */
+private const val REBUILDING_PACE = 1f / 3f
+/** How long a town would take to find all its wood by itself, with nobody bringing any - and, if it
+ *  has timber of its own to cut, how much of that time it is spared. */
+private const val OWN_TIMBER_SECONDS = 2 * 60 * 60f
+private const val LOGGING_TOWN_PACE = 6f
+
+/** What a town's making or using of a good has come to, when it is far out of the ordinary. */
+enum class Swing { LIVELY, SLACK }
 
 /**
  * The "current conditions" half of pricing, layered on top of [Market]'s fixed historical bias
@@ -42,6 +62,9 @@ private const val DEMAND_STEP_SECONDS = 10f
  * It is one number per town and good, not a simulation of who makes what: making less what is used
  * up in proportion to what is there comes to exactly this - a store drawn towards a level the town
  * sets, the faster the further off it is.
+ *
+ * A town the pirates have been in is a case of its own for a while (see [plunder]): it wants wood,
+ * so much and no more, and until it has it pays the top of its price for every load.
  */
 object MarketState {
 
@@ -54,10 +77,41 @@ object MarketState {
         val nature = FloatArray(Good.entries.size) { 1f - Market.historicalMultiplier(port, Good.entries[it]) }
         /** Where the store is drawn to on such a day. */
         val rest = FloatArray(Good.entries.size)
-        val impact = 1f / Market.townSize(port).scale
+        /** The swings far enough out to have a name - see [Swing]. */
+        val swing = arrayOfNulls<Swing>(Good.entries.size)
+        private val size = Market.townSize(port)
+        val impact = 1f / size.scale
+        /** Wood still wanted to rebuild with, in units, and how much it was to begin with. */
+        var woodWanted = 0f
+        var woodAsked = 0f
 
         init {
             Good.entries.indices.forEach(::settleRest)
+        }
+
+        fun wantToRebuild() {
+            woodAsked = size.woodToRebuild
+            woodWanted = woodAsked
+            stock[TIMBER.ordinal] = -1f
+        }
+
+        /** Takes [units] of wood off what is still wanted; answers how many were over. */
+        fun build(units: Float): Float {
+            woodWanted -= units
+            if (woodWanted > 0f) return 0f
+            val over = -woodWanted
+            woodWanted = 0f
+            return over
+        }
+
+        fun settleSwing(good: Int) {
+            val far = mood[good] / DEMAND_SWING
+            val before = swing[good]
+            swing[good] = when {
+                far >= SWING_NAMED_FROM || before == Swing.LIVELY && far > SWING_NAMED_UNTIL -> Swing.LIVELY
+                far <= -SWING_NAMED_FROM || before == Swing.SLACK && far < -SWING_NAMED_UNTIL -> Swing.SLACK
+                else -> null
+            }
         }
 
         fun settleRest(good: Int) {
@@ -80,9 +134,25 @@ object MarketState {
 
     private fun stockAt(port: String, good: Good): Float = stores[port]?.stock?.get(good.ordinal) ?: 0f
 
-    private fun move(port: String, good: Good, by: Float) {
+    /**
+     * [units] of [good] into this town's store, or out of it below zero. Answers what part that was
+     * of all the wood a rebuilding town asked for, and 0 for any other bargain.
+     *
+     * Wood brought to a town that is rebuilding goes into the walls and not into the store, which
+     * stays bare and the price at its highest until there is enough. None is to be had there
+     * meanwhile - see [sells].
+     */
+    private fun move(port: String, good: Good, units: Float): Float {
         val store = store(port)
-        store.set(good.ordinal, store.stock[good.ordinal] + by * store.impact)
+        if (good == TIMBER && store.woodWanted > 0f) {
+            if (units <= 0f) return 0f
+            val wantedBefore = store.woodWanted
+            val over = store.build(units)
+            store.set(good.ordinal, -1f + over * TRADE_IMPACT * store.impact)
+            return (wantedBefore - store.woodWanted) / store.woodAsked
+        }
+        store.set(good.ordinal, store.stock[good.ordinal] + units * TRADE_IMPACT * store.impact)
+        return 0f
     }
 
     /** How full this town's store of [good] is: 0 empty, 1 full, a half on an ordinary day in a
@@ -117,18 +187,27 @@ object MarketState {
      *  the whole hold clears at it. See FleetSimulation.attemptSell/attemptBuy. */
     fun projectedSellPrices(port: String, good: Good, units: Int): List<Int> {
         var stock = stockAt(port, good)
+        var wanted = if (good == TIMBER) woodWanted(port) else 0f
         val step = TRADE_IMPACT / Market.townSize(port).scale
         return List(units) {
             val price = priceFor(good, combinedFor(port, good, stock), SELL_SPREAD)
-            stock = (stock + step).coerceIn(-1f, 1f)
+            if (wanted > 0f) wanted -= 1f else stock = (stock + step).coerceIn(-1f, 1f)
             price
         }
     }
 
     /** Buying a good depletes the port's stock of it (price rises); selling floods it (price
-     *  falls) - by less in a big town than in a small one (see [TownSize]). */
-    fun onBuy(port: String, good: Good) = move(port, good, -TRADE_IMPACT)
-    fun onSell(port: String, good: Good) = move(port, good, TRADE_IMPACT)
+     *  falls) - by less in a big town than in a small one (see [TownSize]). A sale answers what
+     *  part of the town's rebuilding it was: see Player.recordHelp. */
+    fun onBuy(port: String, good: Good) {
+        move(port, good, -1f)
+    }
+
+    fun onSell(port: String, good: Good): Float = move(port, good, 1f)
+
+    /** Whether [good] is to be had here at all. A town that is rebuilding parts with no wood, to the
+     *  player, a captain or a merchantman - a logging town would sell the roofs off its houses. */
+    fun sells(port: String, good: Good): Boolean = good != TIMBER || woodWanted(port) <= 0f
 
     /** What a merchantman of the world pays, or is paid, for a unit of its lot here: the price
      *  half way through the bargain, since the bargain itself moves it. */
@@ -141,8 +220,57 @@ object MarketState {
     }
 
     /** A merchantman of the world loads its lot here, or lands it. */
-    fun onTraderLoads(port: String, good: Good) = move(port, good, -TRADER_LOT)
-    fun onTraderLands(port: String, good: Good) = move(port, good, TRADER_LOT)
+    fun onTraderLoads(port: String, good: Good) {
+        move(port, good, -TRADER_LOT / TRADE_IMPACT)
+    }
+
+    fun onTraderLands(port: String, good: Good) {
+        move(port, good, TRADER_LOT / TRADE_IMPACT)
+    }
+
+    // --- a town the pirates have been in ------------------------------------------------------
+
+    /** How much wood this town still wants to rebuild with, in units; 0 for a town that is whole. */
+    fun woodWanted(port: String): Float = stores[port]?.woodWanted ?: 0f
+
+    /**
+     * The raiders are in the town: the richest of its stores are carried off to the last crate,
+     * and it wants wood to put itself together again. Answers what was taken, the richest first.
+     *
+     * Richest by what is in them, not by the price of the good alone - that would be silver and
+     * spices everywhere, and never the sugar of a sugar town.
+     */
+    fun plunder(port: String): List<Good> {
+        val store = store(port)
+        val taken = Good.entries.sortedByDescending { good ->
+            val full = fill(port, good)
+            good.basePrice * Market.historicalMultiplier(port, good) * full * full
+        }.take(STORES_PLUNDERED)
+        for (good in taken) store.set(good.ordinal, -1f)
+        store.wantToRebuild()
+        signs.update(stores.keys)
+        return taken
+    }
+
+    /** What has been far out of the ordinary in this town's making or using of [good], and for
+     *  long enough to last a while yet; null on an ordinary day, and for a good it neither makes
+     *  nor needs. */
+    fun swing(port: String, good: Good): Swing? = stores[port]?.swing?.get(good.ordinal)
+
+    /** Of the goods with a [swing] to their name here, the one furthest out of the ordinary. A
+     *  town that needs less than usual of something has nothing to tell of it. */
+    fun strongestSwing(port: String): Good? {
+        val store = stores[port] ?: return null
+        return Good.entries
+            .filter { store.swing[it.ordinal] == Swing.LIVELY || store.swing[it.ordinal] == Swing.SLACK && makes(port, it) == true }
+            .maxByOrNull { abs(store.mood[it.ordinal]) }
+    }
+
+    /** Whether the town is known for making [good] (true), for needing it (false), or for neither. */
+    fun makes(port: String, good: Good): Boolean? {
+        val leaning = Market.historicalMultiplier(port, good)
+        return if (leaning == 1f) null else leaning < 1f
+    }
 
     fun update(delta: Float) {
         everyTown()
@@ -152,10 +280,17 @@ object MarketState {
             stepDemand()
         }
         val left = exp(-delta / SETTLE_SECONDS)
+        val leftRebuilding = exp(-delta * REBUILDING_PACE / SETTLE_SECONDS)
         for (store in stores.values) {
+            val rebuilding = store.woodWanted > 0f
             for (good in store.stock.indices) {
+                if (rebuilding && good == TIMBER.ordinal) continue // bare until the walls are up
                 val rest = store.rest[good]
-                store.set(good, rest + (store.stock[good] - rest) * left)
+                store.set(good, rest + (store.stock[good] - rest) * if (rebuilding) leftRebuilding else left)
+            }
+            if (rebuilding) {
+                val own = 1f + LOGGING_TOWN_PACE * store.nature[TIMBER.ordinal].coerceAtLeast(0f)
+                store.build(store.woodAsked * own * delta / OWN_TIMBER_SECONDS)
             }
         }
         signs.update(stores.keys)
@@ -175,6 +310,7 @@ object MarketState {
                 if (store.nature[good] == 0f) continue
                 store.mood[good] = store.mood[good] * kept + nudge * bellCurve()
                 store.settleRest(good)
+                store.settleSwing(good)
             }
         }
     }
@@ -193,6 +329,7 @@ object MarketState {
                 if (store.nature[good] == 0f) continue
                 store.mood[good] = DEMAND_SWING * bellCurve()
                 store.settleRest(good)
+                store.settleSwing(good)
                 store.set(good, store.rest[good])
             }
         }
@@ -219,6 +356,20 @@ object MarketState {
     /** "port|GOOD" to how far today's making or using of it is from the ordinary. */
     fun demandSnapshot(): Map<String, Float> = snapshotOf { it.mood }
 
+    /** "port|GOOD" to the name of its [Swing]: kept because a swing holds its name on past the
+     *  point that gave it one, so the making and using of the moment alone cannot say. */
+    fun swingSnapshot(): Map<String, String> = buildMap {
+        for ((port, store) in stores) {
+            store.swing.forEachIndexed { good, swing -> if (swing != null) put("$port|${Good.entries[good].name}", swing.name) }
+        }
+    }
+
+    /** Each rebuilding town to the wood it still wants, and to what it asked for to begin with. */
+    fun woodWantedSnapshot(): Map<String, Float> =
+        stores.filterValues { it.woodWanted > 0f }.mapValues { it.value.woodWanted }
+    fun woodAskedSnapshot(): Map<String, Float> =
+        stores.filterValues { it.woodWanted > 0f }.mapValues { it.value.woodAsked }
+
     private fun snapshotOf(values: (Store) -> FloatArray): Map<String, Float> = buildMap {
         for ((port, store) in stores) {
             values(store).forEachIndexed { good, value ->
@@ -233,17 +384,32 @@ object MarketState {
      * No [demand] at all means a save from before towns made and used goods of their own. In it a
      * store at 0 was a store left alone, so that is what it becomes here: each town is given an
      * ordinary spread of ups and downs, and the save's own numbers count as what trade had done on
-     * top of that.
+     * top of that. A save that knows no [swings] or no wood wanted is simply one without any.
      */
-    fun restore(stock: Map<String, Float>, demand: Map<String, Float> = emptyMap()) {
+    fun restore(
+        stock: Map<String, Float>,
+        demand: Map<String, Float> = emptyMap(),
+        swings: Map<String, String> = emptyMap(),
+        woodWanted: Map<String, Float> = emptyMap(),
+        woodAsked: Map<String, Float> = emptyMap()
+    ) {
         reset()
         if (demand.isEmpty()) openForTrade() else everyTown()
         for ((port, good, value) in demand.entries.mapNotNull(::entryOf)) {
             store(port).mood[good.ordinal] = value
             store(port).settleRest(good.ordinal)
+            store(port).swing[good.ordinal] = Swing.entries.firstOrNull { it.name == swings["$port|${good.name}"] }
+            store(port).settleSwing(good.ordinal)
         }
         for ((port, good, value) in stock.entries.mapNotNull(::entryOf)) {
             store(port).set(good.ordinal, if (demand.isEmpty()) stockAt(port, good) + value else value)
+        }
+        for ((port, wanted) in woodWanted) {
+            if (!wanted.isFinite() || wanted <= 0f || Ports.ALL.none { it.name == port }) continue
+            val store = store(port)
+            store.wantToRebuild()
+            store.woodWanted = wanted
+            store.woodAsked = woodAsked[port]?.takeIf { it.isFinite() && it > 0f } ?: store.woodAsked
         }
         signs.update(stores.keys)
     }

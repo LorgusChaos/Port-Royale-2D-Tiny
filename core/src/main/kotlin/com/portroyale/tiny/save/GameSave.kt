@@ -52,6 +52,11 @@ class GameSaveData {
      *  and MarketSigns. Both empty in a save from before towns had goods of their own. */
     var marketDemand: MutableMap<String, Float> = mutableMapOf()
     var marketSigns: MutableMap<String, String> = mutableMapOf()
+    /** The swings of it far enough out to have a name, and the towns rebuilding after a raid: the
+     *  wood each still wants, and what it asked for. Empty in a save from before either. */
+    var marketSwings: MutableMap<String, String> = mutableMapOf()
+    var marketWoodWanted: MutableMap<String, Float> = mutableMapOf()
+    var marketWoodAsked: MutableMap<String, Float> = mutableMapOf()
     var savedAt: Long = 0L
     var gameClockMinutes: Float = 0f
     /** port name -> level */
@@ -215,6 +220,9 @@ object SaveManager {
         data.marketState = MarketState.snapshot().toMutableMap()
         data.marketDemand = MarketState.demandSnapshot().toMutableMap()
         data.marketSigns = MarketState.signs.snapshot().toMutableMap()
+        data.marketSwings = MarketState.swingSnapshot().toMutableMap()
+        data.marketWoodWanted = MarketState.woodWantedSnapshot().toMutableMap()
+        data.marketWoodAsked = MarketState.woodAskedSnapshot().toMutableMap()
         data.savedAt = System.currentTimeMillis()
         data.gameClockMinutes = GameClock.snapshot()
 

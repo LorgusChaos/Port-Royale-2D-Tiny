@@ -9,6 +9,11 @@ private val STEPS = floatArrayOf(1f, 2f, 5f, 10f, 20f)
  *  to 1x on every new game. A save keeps it with the rest of the moment: loading one is meant to
  *  feel like letting go of the pause button, and that does not change the speed. */
 object GameSpeed {
+    /** How fast the world goes while the player is in port, whatever they sail at. The world does
+     *  not stop for them there, and at 20x a minute over the market's prices would be twenty
+     *  minutes of everybody else's trade. */
+    const val IN_PORT = 1f
+
     var stepIndex = 0
         private set
 

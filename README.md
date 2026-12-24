@@ -427,7 +427,7 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
       load must equal pressing pause and releasing it; what becomes of a sunk trader's cargo; possibly
       fresh prices over the whole map; possibly raiders who empty the player's own warehouse in a
-      plundered town
+      plundered town; which pirates answer the call to a raid
 
 ### Agreed, not yet scheduled
 

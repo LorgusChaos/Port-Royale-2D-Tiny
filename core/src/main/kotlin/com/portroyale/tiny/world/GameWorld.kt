@@ -22,7 +22,6 @@ import com.portroyale.tiny.ships.ShipTypes
 
 /** How often the invariant checks sweep the world - see WorldWatchdog. */
 private const val WATCHDOG_INTERVAL_SECONDS = 5f
-private const val FIRST_RAID_DELAY_SECONDS = 60f
 private val PORT_SAFE_RADIUS = WorldScale.PORT_SAFE_RADIUS
 
 private const val SEA_EVENT_POOL_SIZE = 30
@@ -61,7 +60,7 @@ const val CRUISING_GROUND_RADIUS = 320f
  *  out, short enough that the fleet keeps redistributing itself over a session. */
 const val CRUISE_MIN_SECONDS = 4 * 60f
 const val CRUISE_MAX_SECONDS = 8 * 60f
-/** Tries at finding a sailable spot inside a raid before settling for its centre. */
+/** Tries at finding a sailable spot around a point before settling for the point itself. */
 private const val PROWL_PLACEMENT_ATTEMPTS = 8
 /** Ports within this range of each other make for water someone actually sails. */
 const val BUSY_CORRIDOR_RADIUS = 900f
@@ -76,41 +75,6 @@ const val BUSY_CORRIDOR_RADIUS = 900f
 // Traders are not counted here: there is one to a port (see Merchantmen).
 const val MILITARY_SHIPS_PER_FACTION = 3
 const val PIRATE_SHIP_COUNT = 8
-
-// Pirate raids (review batch 2, step 3).
-/** How many pirates a raid pulls in. Enough to make a corridor genuinely risky, few enough that
- *  it stays passable - ten would simply close the route. */
-private const val RAID_PIRATE_COUNT = 3
-private const val NAVAL_WAVE_BASE = 2
-private const val NAVAL_WAVE_MAX = 5
-/** How far around the midpoint of the two ports counts as the raid, on top of half their
- *  separation. */
-private const val RAID_RADIUS_MARGIN = 200f
-private const val RAID_MAX_RADIUS = 450f
-/** The second port is drawn from this many nearest neighbours of the first, so a raid sits on a
- *  stretch someone would plausibly sail rather than between two random dots. */
-private const val RAID_NEIGHBOUR_POOL = 5
-private const val RAID_MIN_SECONDS = 8 * 60f
-private const val RAID_MAX_SECONDS = 12 * 60f
-/** Long on purpose: the point of a raid is that a corridor is dangerous for a while - long enough
- *  for a captain's route to run into it - not that the player catches a skirmish. */
-private const val RAID_RESPONSE_MIN_SECONDS = 90f
-private const val RAID_RESPONSE_MAX_SECONDS = 180f
-private const val RAID_GAP_MIN_SECONDS = 8 * 60f
-private const val RAID_GAP_MAX_SECONDS = 15 * 60f
-/** How close every member must be before a band counts as formed up and sets out. */
-private const val RAID_RALLY_TOLERANCE = 260f
-/** Wake points of separation between one ship in the line and the next. */
-private const val FORMATION_TRAIL_WAYPOINTS = 2
-/** How far the leader sails before dropping another breadcrumb, and how many it keeps. Spacing
- *  has to be short enough that steering from one point to the next never cuts a corner across
- *  land, which is the entire reason a wake is safer than a shared route. */
-private const val WAKE_SPACING = 22f
-private const val WAKE_MAX_POINTS = 96
-/** How far off the line a straggler may be before it stops steering at its station and asks for
- *  a proper route back to it. */
-private const val FORMATION_REJOIN_DISTANCE = 220f
-private const val FORMATION_REJOIN_INTERVAL = 1f
 
 // AI ship update, the watchdog and encounters with the player (review batch 2, step 4).
 /** Where hulls touch and shooting starts - see Encounters.CONTACT_RADIUS for why this is now
@@ -134,14 +98,13 @@ private val SEPARATION_SPEED_FRACTION = WorldScale.SEPARATION_SPEED_FRACTION
  *  Has to exceed SHIP_SEPARATION_RADIUS / AI_SHIP_ARRIVE_THRESHOLD, or crowding could still hold a
  *  ship just outside its own destination. */
 private const val DOCKING_APPROACH_MULTIPLIER = 3f
-// --- M11d: pirate raids ---
 /** Warships fight boldly and are averagely handy - AiShip has no manoeuvre stat of its own, so
  *  these stand in for one until ship armament is reworked in M10c. */
-private const val RAID_WARSHIP_MANEUVER = 55
-private const val RAID_WARSHIP_CAUTION = 0.25f
+private const val WARSHIP_MANEUVER = 55
+private const val WARSHIP_CAUTION = 0.25f
 /** Pirates press an attack on a merchantman harder than a navy presses a pirate - they are there
  *  for the cargo, not to keep order. */
-private const val RAID_PIRATE_CAUTION = 0.2f
+private const val PIRATE_CAUTION = 0.2f
 /** Seconds between a hunter looking around for a target. */
 private const val HUNT_DECISION_INTERVAL = 2.5f
 /** How long a ship that could not be given a route waits before asking again. */
@@ -149,8 +112,8 @@ private const val RETARGET_RETRY_SECONDS = 0.5f
 /** Headings to try, in degrees off the line home, when working out of a pocket - see findWayOut. */
 private val STRAND_ESCAPE_ANGLES = intArrayOf(0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180)
 private const val AI_REPAIR_SECONDS = 150f
-private const val RAID_ATTACK_COOLDOWN_MIN = 20f
-private const val RAID_ATTACK_COOLDOWN_MAX = 40f
+private const val ATTACK_COOLDOWN_MIN = 20f
+private const val ATTACK_COOLDOWN_MAX = 40f
 /** How far a lookout sees a sail - the same distance for everyone, see Encounters.SIGHT_RADIUS. */
 private val LOOKOUT_RADIUS = Encounters.SIGHT_RADIUS
 /** How wide a berth a re-laid course gives the threat. */
@@ -210,7 +173,7 @@ const val SHELTER_MAX_GAME_MINUTES = 60f
 /** Longest single move of the player's ship before water is checked again: half a map cell. */
 private const val PLAYER_MOVE_SLICE = 5f
 /** How far a port may be for its prices to be known at sea - see GameWorld.portsInReach. */
-private const val NEWS_REACH = 600f
+internal const val NEWS_REACH = 600f
 /** How GameWorld.liveIn moves the world: a quarter of a second at a time, with an ordinary
  *  frame's allowance of courses. Half an hour of it takes well under a second. */
 private const val LIVE_IN_TICK_SECONDS = 0.25f
@@ -262,6 +225,8 @@ class GameWorld(
     /** The world's trade: what each merchantman carries and where, and those in port just now,
      *  which are not in [aiShips] while they are there. */
     val merchantmen = Merchantmen(this, events)
+    /** When the pirates raid, where, and how it ends. */
+    val raids = Raids(this, events)
     /** What the taverns have to say of the rest of the sea. */
     val tavernTalk = TavernTalk(this)
     var huntedShip: AiShip? = null
@@ -272,22 +237,12 @@ class GameWorld(
     /** Sailing time since the last sweep. The sweep comes round on real seconds - a tester's
      *  patience is real - while how far a hull should have got is a question about game time. */
     var watchdogWorldSeconds = 0f
-    var activeRaid: PirateRaid? = null
-    /** The first raid of a session comes early on purpose. A new game otherwise spends eight
-     *  quiet minutes before the world does anything at all, which reads as nothing happening
-     *  rather than as a lull - and makes the feature almost impossible to check. Later gaps use
-     *  the real interval. */
-    var secondsUntilNextRaid = FIRST_RAID_DELAY_SECONDS
-
     /** Routes still affordable this frame - see routeTo. */
     var routeBudget = 0
 
     /** Which ship the fleet sweep starts from this frame, so the rationing of courses comes round
      *  to everyone rather than always falling on the same hulls - see updateAiShips. */
     var fleetScanOffset = 0
-    /** How many warships each power will commit to the next raid. Rises when a squadron is wiped
-     *  out, resets when one comes home. Per faction on purpose: they act independently. */
-    val navalEscalation = mutableMapOf<Faction, Int>()
     var currentAiTarget: AiShip? = null
     /** The ship the player is being asked about ("Fight / Sail On"), until they answer - a
      *  captain must not sink it while they choose (REVIEW.md, finding 7). */
@@ -305,6 +260,10 @@ class GameWorld(
 
     val shipPosition = Vector2()
     var shipHeadingDeg = 0f
+
+    /** Whether the player's ship lies in port. The sea goes on without it, and nobody out there
+     *  sees it, meets it or is frightened of it until it puts to sea again - see [putToSea]. */
+    var playerInPort = false
 
     var navMode = NavMode.MANUAL
     var path: List<Vector2> = emptyList()
@@ -333,7 +292,7 @@ class GameWorld(
                 // first is delivered: picking them up used to overwrite the first passenger, who
                 // vanished with their reward (REVIEW.md, finding 9).
                 val berthTaken = point.type == SeaEventType.CASTAWAY && passengerDestination != null
-                if (!berthTaken && shipPosition.dst(point.position) < SEA_EVENT_TRIGGER_RADIUS) {
+                if (!playerInPort && !berthTaken && shipPosition.dst(point.position) < SEA_EVENT_TRIGGER_RADIUS) {
                     triggerSeaEvent(slot, point)
                 }
             } else {
@@ -521,7 +480,7 @@ class GameWorld(
 
     /** A berth in the anchorage: pirates ride at anchor spread across it rather than stacked on
      *  one coordinate, which is what made them look like they were pecking at each other. */
-    private fun pirateBerth(): Vector2 {
+    internal fun pirateBerth(): Vector2 {
         repeat(PROWL_PLACEMENT_ATTEMPTS) {
             val candidate = PirateSea.berth(
                 GameRandom.nextFloat(0f, MathUtils.PI2),
@@ -530,43 +489,6 @@ class GameWorld(
             worldMap.findNearestWater(candidate.x, candidate.y)?.let { return it }
         }
         return pirateLairAnchor()
-    }
-
-    /** Where a raid needs this ship to be, or null if it is not in one. */
-    private fun raidDestinationFor(ship: AiShip): Vector2? {
-        val raid = activeRaid ?: return null
-        if (ship in raid.band) {
-            return when (raid.phase) {
-                RaidPhase.GATHERING -> pirateBerth()
-                RaidPhase.SAILING -> raid.centre
-                // On station the band opens out and works the whole corridor. Sending them to the
-                // centre itself parks all three on one spot with nothing left to sail to, which
-                // is both wrong (a raid is a patrolled stretch, not a picket) and what the
-                // watchdog kept reporting as pirates that had stopped moving.
-                RaidPhase.RAIDING -> prowlPointInside(raid)
-            }
-        }
-        if (raid.squadrons.values.any { ship in it }) {
-            return if (raid.contains(ship.position)) prowlPointInside(raid) else raid.centre
-        }
-        return null
-    }
-
-    /** Somewhere to be inside the raid - sailable, and actually within the circle rather than
-     *  snapped to water outside it by a coastline. */
-    private fun prowlPointInside(raid: PirateRaid): Vector2 {
-        repeat(PROWL_PLACEMENT_ATTEMPTS) {
-            val angle = GameRandom.nextFloat(0f, MathUtils.PI2)
-            val distance = GameRandom.nextFloat(raid.radius * 0.25f, raid.radius * 0.9f)
-            val candidate = Vector2(
-                raid.centre.x + MathUtils.cos(angle) * distance,
-                raid.centre.y + MathUtils.sin(angle) * distance
-            )
-            worldMap.findNearestWater(candidate.x, candidate.y)
-                ?.takeIf { raid.contains(it) && !isNearAnyPort(it) }
-                ?.let { return it }
-        }
-        return raid.centre
     }
 
     /** Ends a chase. [rest] marks a genuine give-up, which buys the rest of the world a long
@@ -659,7 +581,7 @@ class GameWorld(
         // A ship taking part in a raid has somewhere it must be, and the ordinary weighting will
         // not take it there: an outbound pirate picks a port, so one anchored at the rally point
         // still spent half its time sailing away from it and the band never assembled.
-        raidDestinationFor(ship)?.let { forced ->
+        raids.destinationFor(ship)?.let { forced ->
             routeTo(ship.position, forced)?.let { route ->
                 ship.path = route
                 ship.pathIndex = 0
@@ -900,298 +822,6 @@ class GameWorld(
         return pos to heading
     }
 
-    // --- M11d: pirate raids -------------------------------------------------------------------
-
-    /**
-     * Runs the raid clock: starts one when the sea has been quiet long enough, brings the navies
-     * in after a delay, lets the two sides fight where they meet, and winds the whole thing up.
-     *
-     * Everything here is anchor manipulation plus the combat resolver that already exists. There
-     * is no raid-specific movement code at all - drafted ships simply live somewhere else for a
-     * while and the weighting from M11c does the rest.
-     */
-    fun updateRaids(delta: Float) {
-        val raid = activeRaid
-        if (raid == null) {
-            secondsUntilNextRaid -= delta
-            if (secondsUntilNextRaid <= 0f) beginRaid()
-            return
-        }
-
-        when (raid.phase) {
-            RaidPhase.GATHERING -> {
-                // Nothing is announced and no clock runs yet: a raid that is still assembling has
-                // not happened, and telling the player now sends them out to look at empty sea.
-                when (raid.gather(delta, aiShips, RAID_RALLY_TOLERANCE)) {
-                    PirateRaid.Gathering.SET_OUT -> {
-                        raid.phase = RaidPhase.SAILING
-                        raid.band.forEach { it.anchor = raid.centre.cpy() }
-                        GameLog.log(GameLog.Category.AI, "raid ${raid.label}: band formed up, setting out")
-                    }
-                    PirateRaid.Gathering.ABANDONED -> {
-                        GameLog.log(GameLog.Category.AI, "raid ${raid.label}: nobody reached the rally point, called off")
-                        endRaid(raid)
-                        return
-                    }
-                    PirateRaid.Gathering.WAITING -> Unit
-                }
-            }
-            RaidPhase.SAILING -> {
-                keepFormation(raid, delta)
-                val head = raid.leader(aiShips)
-                if (head != null && head.position.dst(raid.centre) <= raid.radius) {
-                    raid.phase = RaidPhase.RAIDING
-                    announceRaid(raid)
-                }
-            }
-            RaidPhase.RAIDING -> {
-                if (!raid.responseSent) {
-                    raid.responseDelay -= delta
-                    if (raid.responseDelay <= 0f) sendNavalResponse(raid)
-                }
-                raid.squadrons.values.forEach { keepLineAhead(it, delta) }
-                // No hunting logic of its own: the ships gathered here fight by the same standing
-                // rules as everywhere else on the map (see updateEncounters). A raid supplies the
-                // pirates and the reason a navy sails out, nothing more.
-                raid.secondsRemaining -= delta
-            }
-        }
-
-        // Ends early once the corridor is clear: "the activity has subsided" should not be a lie
-        // told while three pirates are still working the route.
-        if (raid.secondsRemaining <= 0f || raid.pirates(aiShips).isEmpty()) endRaid(raid)
-    }
-
-    private fun announceRaid(raid: PirateRaid) {
-        raid.markAnnounced()
-        GameLog.log(GameLog.Category.AI, "raid ${raid.label}: band on station, raiding begins")
-        events.toast("Pirate activity reported between ${raid.label}. Trade there is unsafe.", ToastIcon.Debt)
-    }
-
-    /**
-     * Line ahead: followers sail the leader's own path, a few waypoints behind it.
-     *
-     * They copy the route rather than steering to an offset beside the leader because the route
-     * is a chain of water cells by construction, while an offset abeam runs a follower onto the
-     * shore every time the band passes a headland. Trailing along the same track is also what a
-     * squadron actually looked like.
-     */
-    private fun keepFormation(raid: PirateRaid, delta: Float) {
-        val head = raid.leader(aiShips) ?: return
-        if (head.path.isEmpty() || head.pathIndex >= head.path.size) retargetAiShip(head)
-        keepLineAhead(listOf(head) + raid.followers(aiShips), delta)
-    }
-
-    /** Puts [ships] in line ahead behind the first of them still afloat. */
-    /**
-     * Puts [ships] in line astern behind the first of them still afloat - by having each follow
-     * the water the leader has *already sailed through*, not the route the leader is about to.
-     *
-     * The difference is not academic; it cost a raid a third of its strength. Followers used to
-     * be handed the leader's current route and dropped into it a few waypoints back. That route
-     * begins wherever the leader is now, so the moment the leader rounded a peninsula the last
-     * ship in the line was aimed at a waypoint on the far side of the land. It sailed into the
-     * shore, sat there, eventually gave up and went home, and the band went on without it.
-     *
-     * A wake cannot do that. Every point in it is water a hull has demonstrably crossed, and
-     * consecutive points are close enough together that steering from one to the next is safe by
-     * construction - round a headland the wake goes round the headland too. A ship that has
-     * somehow ended up a long way off the line asks the pathfinder for a proper route back to it
-     * rather than steering blindly at it.
-     */
-    private fun keepLineAhead(ships: List<AiShip>, delta: Float) {
-        val afloat = ships.filter { ship -> aiShips.any { it === ship } }
-        val head = afloat.firstOrNull() ?: return
-        if (head.path.isEmpty() || head.pathIndex >= head.path.size) retargetAiShip(head)
-        recordWake(head)
-
-        val wake = head.wake
-        if (wake.size < 2) return
-        afloat.drop(1).forEachIndexed { order, follower ->
-            val station = wake.lastIndex - FORMATION_TRAIL_WAYPOINTS * (order + 1)
-            if (station < 0) return@forEachIndexed // the wake is not long enough to hold station in yet
-            val post = wake[station]
-
-            if (follower.position.dst(post) > FORMATION_REJOIN_DISTANCE) {
-                // Straggling badly - far enough off the line that steering straight at it could
-                // mean crossing land. Rejoin by a real route, and not more than once a second.
-                follower.repathCooldown -= delta
-                if (follower.repathCooldown <= 0f) {
-                    routeTo(follower.position, post.cpy())?.takeIf { it.isNotEmpty() }?.let {
-                        follower.repathCooldown = FORMATION_REJOIN_INTERVAL
-                        follower.path = it
-                        follower.pathIndex = 0
-                    }
-                }
-                return@forEachIndexed
-            }
-            follower.path = wake.toList()
-            follower.pathIndex = station
-        }
-    }
-
-    /** Drops a breadcrumb behind the leader once it has made enough ground to be worth one, and
-     *  forgets the oldest so the trail cannot grow without bound. */
-    private fun recordWake(leader: AiShip) {
-        val wake = leader.wake
-        val last = wake.lastOrNull()
-        if (last != null && last.dst(leader.position) < WAKE_SPACING) return
-        wake.add(leader.position.cpy())
-        while (wake.size > WAKE_MAX_POINTS) wake.removeAt(0)
-    }
-
-    private fun beginRaid() {
-        // Weighted toward busy water: a corridor with several other harbours around it is one
-        // ships actually use, and a raid there is felt. The player's own routes are deliberately
-        // NOT part of this - the world should not arrange its troubles around them.
-        val from = GameRandom.pickWeighted(ports) { port ->
-            1f + ports.count { it !== port && it.worldPos.dst(port.worldPos) < BUSY_CORRIDOR_RADIUS }
-        }
-        // A corridor, not two ports picked out of a hat: the second is drawn from the handful
-        // nearest the first, so the raid sits on a stretch someone would plausibly sail.
-        // The pair must be far enough apart that the midpoint clears both harbours' safe water.
-        // Grenada and Saint-Pierre are 283 units apart, so their midpoint sat 141 from
-        // Saint-Pierre - inside its safe radius of 160 - and the whole raid gathered somewhere
-        // the rules forbid anything from happening. Ships arrived and pecked at each other.
-        val to = ports.filter { it !== from && it.worldPos.dst(from.worldPos) > PORT_SAFE_RADIUS * 2.4f }
-            .sortedBy { it.worldPos.dst(from.worldPos) }
-            .take(RAID_NEIGHBOUR_POOL)
-            .let { if (it.isEmpty()) return else GameRandom.pick(it) }
-
-        val centre = Vector2((from.worldPos.x + to.worldPos.x) / 2f, (from.worldPos.y + to.worldPos.y) / 2f)
-        // Capped, because "nearest five" means something very different for an isolated harbour:
-        // a Demerara raid spanned 636 units of open sea, so its three pirates and two warships
-        // could wander for ten minutes and barely meet. A raid has to be a stretch of water, not
-        // a quarter of the map.
-        val radius = (from.worldPos.dst(to.worldPos) / 2f + RAID_RADIUS_MARGIN)
-            .coerceAtMost(RAID_MAX_RADIUS)
-
-        // The midpoint of two ports is not necessarily at sea. Cap-Francais sits on the north
-        // coast of Hispaniola and Santo Domingo on the south, so the point between them is
-        // inland - and a raid sited there is one no ship can ever reach, which is exactly what
-        // happened: the band formed up, was given a destination in the middle of an island, and
-        // stood at anchor for the rest of the session. Take the nearest sailable water instead,
-        // and only if it is still recognisably between the two.
-        val station = worldMap.findNearestWater(centre.x, centre.y)
-        if (station == null || station.dst(centre) > radius) {
-            GameLog.log(GameLog.Category.AI, "raid site ${from.port.name} - ${to.port.name} is inland, skipping")
-            return
-        }
-        centre.set(station)
-        val raid = PirateRaid(
-            portA = from.port.name,
-            portB = to.port.name,
-            centre = centre,
-            radius = radius,
-            secondsRemaining = GameRandom.nextFloat(RAID_MIN_SECONDS, RAID_MAX_SECONDS),
-            responseDelay = GameRandom.nextFloat(RAID_RESPONSE_MIN_SECONDS, RAID_RESPONSE_MAX_SECONDS),
-            rallyPoint = pirateLairAnchor()
-        )
-
-        val recruits = aiShips.filter { it.role == AiShipRole.PIRATE }
-            .sortedBy { it.position.dst(centre) }
-            .take(RAID_PIRATE_COUNT)
-        if (recruits.isEmpty()) {
-            secondsUntilNextRaid = GameRandom.nextFloat(RAID_GAP_MIN_SECONDS, RAID_GAP_MAX_SECONDS)
-            return
-        }
-        // Anchored at the rally point first, not the corridor: they gather before they sail.
-        // Being called up puts a pirate on station for the duration - a raider still nominally
-        // "in transit" would sail into the corridor it was summoned to and decline to touch the
-        // shipping there, which is the one thing a raid exists to do.
-        recruits.forEach {
-            raid.draftIn(it, raid.rallyPoint)
-            it.voyage = PirateVoyage.CRUISING
-            it.cruisingGround = raid.centre.cpy()
-            it.cruiseSecondsLeft = raid.secondsRemaining + raid.responseDelay
-            breakOffChase(it, rest = false)
-        }
-        raid.band.addAll(recruits)
-
-        activeRaid = raid
-        GameLog.log(
-            GameLog.Category.AI,
-            "raid forming ${raid.label}: ${recruits.size} pirates gathering, " +
-                "lasting ${raid.secondsRemaining.toInt()}s once on station"
-        )
-    }
-
-    /**
-     * The navies of the two ports' owners send whichever warships are NEAREST - not a random
-     * pick. Response time then follows from geography on its own: a patrol already in the area
-     * turns up quickly, and a raid far from anyone's home waters gets to run for a while.
-     * Standing with the player is irrelevant here; they are coming for the pirates.
-     */
-    private fun sendNavalResponse(raid: PirateRaid) {
-        raid.markResponseSent()
-        val owners = ports.filter { it.port.name == raid.portA || it.port.name == raid.portB }
-            .mapNotNull { it.port.faction }
-            .toSet()
-        // Each power answers on its own account, with its own squadron and its own memory of how
-        // the last one went - they are not a coalition, they merely have neighbouring problems.
-        var anySent = false
-        for (faction in owners) {
-            if (sendSquadron(raid, faction)) anySent = true
-        }
-        if (!anySent) GameLog.log(GameLog.Category.AI, "raid ${raid.label}: no warships available to respond")
-    }
-
-    /**
-     * One power's answer: the nearest warships it has, gathered at its own port closest to the
-     * trouble and sent out together rather than trickling in one at a time.
-     *
-     * Strength comes from [navalEscalation] - a squadron that was beaten is replaced by a larger
-     * one next time. A power that keeps losing ships to the same corridor eventually turns up in
-     * force, which is both what a state would do and a way for the world to answer the player's
-     * question "is anyone doing anything about this?".
-     */
-    private fun sendSquadron(raid: PirateRaid, faction: Faction): Boolean {
-        val strength = navalEscalation.getOrDefault(faction, NAVAL_WAVE_BASE)
-        val available = aiShips.filter {
-            it.role == AiShipRole.MILITARY && it.faction == faction && it !in raid.displacedAnchors
-        }
-        if (available.isEmpty()) return false
-
-        val musterPort = ports.filter { it.port.faction == faction }
-            .minByOrNull { it.approachPoint.dst(raid.centre) }
-        val squadron = available.sortedBy { it.position.dst(raid.centre) }.take(strength)
-        // Anchored on the trouble itself. They set out from wherever the nearest of them were -
-        // which is the muster point in practice, since the squadron is chosen by proximity - and
-        // travel in company rather than trickling in one at a time.
-        squadron.forEach { raid.draftIn(it, raid.centre) }
-        musterPort?.let { GameLog.log(GameLog.Category.AI, "raid ${raid.label}: ${faction.displayName} musters at ${it.port.name}") }
-        raid.squadrons.getOrPut(faction) { mutableListOf() }.addAll(squadron)
-
-        GameLog.log(
-            GameLog.Category.AI,
-            "raid ${raid.label}: ${faction.displayName} sent ${squadron.size} warships " +
-                "(wave strength $strength)"
-        )
-        events.toast(
-            "${faction.displayName} sends ${squadron.size} warships against the pirates near ${raid.label}.",
-            ToastIcon.Property
-        )
-        return true
-    }
-
-    /** Records how a power's squadron fared, so the next one is sized accordingly. */
-    private fun settleEscalation(raid: PirateRaid) {
-        for ((faction, squadron) in raid.squadrons) {
-            val survivors = squadron.count { it in aiShips }
-            val current = navalEscalation.getOrDefault(faction, NAVAL_WAVE_BASE)
-            navalEscalation[faction] = if (survivors == 0 && squadron.isNotEmpty()) {
-                (current + 1).coerceAtMost(NAVAL_WAVE_MAX)
-            } else {
-                NAVAL_WAVE_BASE
-            }
-            GameLog.log(
-                GameLog.Category.AI,
-                "raid ${raid.label}: ${faction.displayName} lost ${squadron.size - survivors} of " +
-                    "${squadron.size}; next wave ${navalEscalation[faction]}"
-            )
-        }
-    }
-
     /**
      * A ship goes down - and it is the same event whether a raid is running or not. If one is,
      * and this happened inside it, the loss is marked on the water so a player arriving late can
@@ -1203,14 +833,11 @@ class GameWorld(
         // Every way a ship leaves the world comes through here, and only once: a ship already
         // gone is not replaced a second time (REVIEW.md, finding 7).
         if (!aiShips.remove(ship)) return
-        val raid = activeRaid
-        val inRaid = raid != null && raid.contains(ship.position)
-        if (inRaid) raid!!.marks.add(SinkMark(ship.position.cpy(), ship.role == AiShipRole.PIRATE))
-        raid?.release(ship)
+        val raid = raids.onSunk(ship)
         forget(ship)
         merchantmen.lost(ship, victor)
         respawnReplacement(ship)
-        val where = if (inRaid) " near ${raid!!.label}" else ""
+        val where = if (raid != null) " near $raid" else ""
         // Logged, never announced. NPCs fight each other constantly now, and a toast for every
         // sinking within sight buries the player under notifications about ships that are none of
         // their business. What happened on the water is told by the water - the sink marks a raid
@@ -1226,26 +853,6 @@ class GameWorld(
             if (other.fleeingFrom === ship) other.fleeingFrom = null
             if (other.avoidedThreat === ship) other.avoidedThreat = null
         }
-    }
-
-    private fun endRaid(raid: PirateRaid) {
-        settleEscalation(raid)
-        // The survivors go home rather than loitering on a corridor nobody is raiding any more -
-        // and going home is also what redistributes them, since each picks a fresh cruising
-        // ground on the next outward leg.
-        for (pirate in raid.band) {
-            if (aiShips.none { it === pirate }) continue
-            pirate.voyage = PirateVoyage.HOMEBOUND
-            pirate.cruisingGround = null
-            pirate.path = emptyList()
-            pirate.pathIndex = 0
-            breakOffChase(pirate, rest = false)
-        }
-        raid.releaseAll()
-        activeRaid = null
-        secondsUntilNextRaid = GameRandom.nextFloat(RAID_GAP_MIN_SECONDS, RAID_GAP_MAX_SECONDS)
-        GameLog.log(GameLog.Category.AI, "raid ended ${raid.label}")
-        if (raid.announced) events.toast("Pirate activity near ${raid.label} has subsided.", ToastIcon.Property)
     }
 
     /** The ports whose news reaches the player as it happens: those less than a minute's sail
@@ -1308,7 +915,7 @@ class GameWorld(
             // nor be given anywhere to go, and would sit there for the rest of the session.
             if (!worldMap.isWater(ship.position.x, ship.position.y)) refloat(ship)
             repairInHomeWaters(ship, delta)
-            if (ship.role == AiShipRole.PIRATE && ship.tier < myTier &&
+            if (ship.role == AiShipRole.PIRATE && ship.tier < myTier && !playerInPort &&
                 shipPosition.dst(ship.position) < PIRATE_FLEE_AWARENESS_RADIUS
             ) {
                 if (fleeFromPlayer(ship, delta)) continue
@@ -1392,7 +999,7 @@ class GameWorld(
             var bestDist = PIRATE_FLEE_AWARENESS_RADIUS
             var bestCaptain: Captain? = null
             var found = false
-            if (player.ship.attackable && isHostile(ship, shipTier(player.ship))) {
+            if (!playerInPort && player.ship.attackable && isHostile(ship, shipTier(player.ship))) {
                 val dist = ship.position.dst(shipPosition)
                 if (dist < bestDist) {
                     bestDist = dist
@@ -1579,11 +1186,9 @@ class GameWorld(
             ship.quarry?.let { add("chasing ${it.displayName}#${it.id} ${ship.chaseSeconds.toInt()}s") }
             ship.fleeingFrom?.let { add("fleeing ${it.displayName}#${it.id}") }
             if (ship.avoidedThreat != null) add("avoiding")
-            activeRaid?.let { raid ->
-                if (ship in raid.band) add("raid-band ${raid.phase.name.lowercase()}")
-                if (raid.squadrons.values.any { ship in it }) {
-                    add("squadron ${raid.phase.name.lowercase()}")
-                }
+            raids.active?.takeIf { it.holds(ship) }?.let { raid ->
+                val side = if (ship.role == AiShipRole.PIRATE) "raid-band" else "squadron"
+                add("$side ${raid.phase.name.lowercase()}")
             }
             add("route ${ship.pathIndex}/${ship.path.size}")
             if (ship.routeRelays > 0) add("${ship.routeRelays} courses laid this sweep")
@@ -1669,14 +1274,6 @@ class GameWorld(
         ship.pathIndex = 0
     }
 
-    /**
-     * On station, the band spreads out and starts taking merchantmen - which is the whole point
-     * of a raid, and the thing the corridor's reputation is made of.
-     *
-     * Only AI traders: the player and hired captains already have their own encounter systems,
-     * better ones, and a raid threatens them simply by putting three pirates where there was
-     * usually none.
-     */
     /**
      * Being run down: the merchantman drops what it was doing and makes for harbour.
      *
@@ -1879,6 +1476,7 @@ class GameWorld(
             PirateVoyage.HOMEBOUND -> {
                 if (ship.position.dst(PirateSea.lair) < PirateSea.LAIR_RADIUS) {
                     ship.voyage = PirateVoyage.TRANSIT
+                    ship.laden = false // the takings are ashore
                     ship.cruisingGround = pickCruisingGround()
                     ship.path = emptyList()
                     ship.pathIndex = 0
@@ -1911,10 +1509,13 @@ class GameWorld(
         // never consulted before, so a hunter could drop one target and seize the next two and a
         // half seconds later - which is no give-up at all.
         if (hunter.giveUpCooldown > 0f) return null
+        // A pirate on a raid has come for cargo, and does not go looking for a fight with the navy.
+        val afterCargoOnly = hunter.role == AiShipRole.PIRATE && raids.active?.holds(hunter) == true
         val candidate = aiShips
             .filter {
                 it !== hunter &&
                     Encounters.isHostile(hunter.role, it.role) &&
+                    !(afterCargoOnly && it.role != AiShipRole.TRADE) &&
                     // Merchantmen are only fair game to a pirate actually on station. Navies and
                     // pirates, though, take notice of each other on any leg of any voyage.
                     (it.role != AiShipRole.TRADE || Encounters.huntsShipping(hunter.role, hunter.voyage)) &&
@@ -1953,26 +1554,29 @@ class GameWorld(
      * on an ordinary afternoon with no event in sight.
      */
     private fun resolveEncounter(hunter: AiShip, target: AiShip) {
-        val caution = if (hunter.role == AiShipRole.PIRATE) RAID_PIRATE_CAUTION else RAID_WARSHIP_CAUTION
+        val caution = if (hunter.role == AiShipRole.PIRATE) PIRATE_CAUTION else WARSHIP_CAUTION
         val outcome = FleetCombatResolver.resolve(
             shipMaxHull = hunter.maxHull,
             shipStartHull = hunter.currentHull,
             shipMinDamage = hunter.minDamage,
             shipMaxDamage = hunter.maxDamage,
-            shipManeuverability = RAID_WARSHIP_MANEUVER,
+            shipManeuverability = WARSHIP_MANEUVER,
             caution = caution,
             enemy = target
         )
         hunter.currentHull = outcome.remainingHull.coerceAtLeast(0)
         hunter.quarry = null
-        hunter.attackCooldown = GameRandom.nextFloat(RAID_ATTACK_COOLDOWN_MIN, RAID_ATTACK_COOLDOWN_MAX)
+        hunter.attackCooldown = GameRandom.nextFloat(ATTACK_COOLDOWN_MIN, ATTACK_COOLDOWN_MAX)
         when (outcome.result) {
-            FleetCombatResult.VICTORY -> sinkShip(target, hunter.displayName)
+            FleetCombatResult.VICTORY -> {
+                raids.countPrize(hunter, target)
+                sinkShip(target, hunter.displayName)
+            }
             FleetCombatResult.DEFEAT -> sinkShip(hunter, target.displayName)
             FleetCombatResult.FLED -> {
                 // Broke off with both still afloat. A pirate that has had enough leaves the
-                // corridor it was drafted into rather than circling back for more.
-                if (hunter.role == AiShipRole.PIRATE) activeRaid?.release(hunter)
+                // raid it was drafted into rather than circling back for more.
+                if (hunter.role == AiShipRole.PIRATE) raids.leave(hunter)
                 hunter.giveUpCooldown = GIVE_UP_COOLDOWN_CAUTIOUS
             }
         }
@@ -2283,8 +1887,9 @@ class GameWorld(
                     val loss = if (target.role == AiShipRole.MILITARY) REP_LOSS_MILITARY else REP_LOSS_TRADE
                     player.adjustReputation(faction, loss)
                 }
+                val thanks = raids.thanksFor(target)?.let { " ${it.displayName} will not forget it." } ?: ""
                 events.toast(
-                    "Victory! You defeated the ${target.displayName} and claimed ${target.goldReward}g.",
+                    "Victory! You defeated the ${target.displayName} and claimed ${target.goldReward}g.$thanks",
                     ToastIcon.Coin
                 )
                 sinkShip(target, PLAYER_AS_VICTOR)
@@ -2317,20 +1922,18 @@ class GameWorld(
         currentAiTarget = null
     }
 
-    /** Ticks every hired captain's route (see FleetSimulation) - runs unconditionally whenever
-     *  appState == PLAYING, same as MarketState/GameClock above, so a captain's clock keeps
-     *  advancing no matter which screen the player is actually looking at. Routine arrivals
-     *  (a trade went fine) deliberately do NOT pop a toast - only a genuine loss does (see
-     *  updateFleetEncounters). A toast freezes sailing entirely (see the SAILING gate further
-     *  up), and a captain finishing a leg roughly every several real minutes would otherwise
-     *  repeatedly interrupt play just to report a routine trade - the whole point of delegating
-     *  is not having to watch it closely; the result is always visible next time the player
-     *  checks the Tavern screen. */
+    /** Ticks every hired captain's route (see FleetSimulation), at sea and in port alike. Routine
+     *  arrivals (a trade went fine) deliberately do NOT pop a toast - only a genuine loss does (see
+     *  updateFleetEncounters). A toast stops the whole world, and a captain finishing a leg roughly
+     *  every several real minutes would otherwise repeatedly interrupt play just to report a routine
+     *  trade - the whole point of delegating is not having to watch it closely; the result is always
+     *  visible next time the player checks the Tavern screen. */
     fun updateFleet() {
         FleetSimulation.update(
             player = player,
             currentGameMinutes = GameClock.totalGameMinutes,
-            distanceBetween = ::fleetSeaDistance
+            distanceBetween = ::fleetSeaDistance,
+            holdsUp = raids::holdsUp
         )
     }
 
@@ -2497,6 +2100,8 @@ class GameWorld(
         if (stillDangerous && !waitedLongEnough) return
 
         val dest = if (captain.headingToB) captain.portB else captain.portA
+        // Nobody puts out of a town under siege, or for one. A siege has an end of its own.
+        if (raids.holdsUp(captain.shelterPort, dest)) return
         val destPos = portApproachPos(dest) ?: return
         val origin = if (captain.headingToB) captain.portA else captain.portB
         if (!spendCourse()) return
@@ -2517,46 +2122,50 @@ class GameWorld(
 
     // --- the player's ship (review batch 2, step 6) -------------------------------------------
 
-    /**
-     * The part of the world that runs whenever a game is being played, port screens and open
-     * windows included: hired captains keep sailing and keep meeting trouble while the player is
-     * ashore (review batch 2, decision 9).
-     */
-    fun updateAlways() {
-        updateFleet()
-        updateFleetEncounters()
+    /** The player leaves port: their ship is one of those at sea again. */
+    fun putToSea() {
+        playerInPort = false
     }
 
     /**
-     * One frame of the world at sea - everything that runs only while the player is sailing with
-     * nothing open over the chart (the game decides that, decision 9), in the order it always
-     * ran: the player's own ship, the AI ships, the watchdog, meetings with the player, raids, sea
-     * events, and the weed on the player's hull. [realDelta] is the frame's wall-clock length,
-     * which the watchdog needs for how often to look.
+     * One frame of the world: hired captains, the player's own ship, the AI ships, the watchdog,
+     * meetings with the player, raids, sea events, and the weed on the player's hull, in the order
+     * they always ran in.
+     *
+     * All of it or none of it. There used to be a part that ran whenever a game was being played
+     * and a part that stopped as soon as anything was open over the chart, so that a captain
+     * sailed on through a sea where nothing else moved. Whether the world runs at all is for the
+     * game to say, and it says it for the whole of it; the one thing that waits for the player is
+     * their own ship, which does nothing at sea while it lies in port.
+     *
+     * [realDelta] is the frame's wall-clock length, which the watchdog needs for how often to look.
      */
-    fun updateSailing(worldDelta: Float, realDelta: Float) {
-        if (huntedShip != null) updateShipHunt(worldDelta) else updateAutopilot(worldDelta)
+    fun update(worldDelta: Float, realDelta: Float) {
+        updateFleet()
+        updateFleetEncounters()
+        if (!playerInPort) {
+            if (huntedShip != null) updateShipHunt(worldDelta) else updateAutopilot(worldDelta)
+        }
         updateAiShips(worldDelta)
         // Watched from inside the block that actually moves the world. Run from the render
-        // loop instead, it reported every ship at once as "not moving" the moment the player
-        // opened a port screen - which is not a stuck ship, it is a paused simulation, and
-        // thirty-nine such lines a session is exactly the noise this was built to avoid.
+        // loop instead, it reported every ship at once as "not moving" the moment the world
+        // stood still - which is not a stuck ship, it is a paused simulation, and thirty-nine
+        // such lines a session is exactly the noise this was built to avoid.
         //
         // Both clocks, and they are not interchangeable: how often to look is a question
         // about the person watching (real seconds), how far a ship should have got is a
         // question about the world (game seconds). Conflating them is what made the stuck
         // check fire every quarter of a second at speed.
         runWatchdog(realDelta, worldDelta)
-        checkAiEncounters()
+        if (!playerInPort) checkAiEncounters()
         // Game time, and in step with the ships. On real time the phases of a raid ran twenty
         // times slower than the world around them at 20x speed, which is why the first raid
         // turned up anywhere between three and eight minutes into a session instead of after
-        // the minute it is set to. And it belongs here rather than above, with the rest of the
-        // world: a raid whose clock drains while its ships are frozen in a port screen can
-        // expire without ever having happened.
-        updateRaids(worldDelta)
+        // the minute it is set to.
+        raids.update(worldDelta)
         updateSeaEvents(worldDelta)
-        player.condition.accumulateFouling(worldDelta)
+        // A hull fouls under way. The ships of the fleet do not foul at their moorings either.
+        if (!playerInPort) player.condition.accumulateFouling(worldDelta)
     }
 
     /** The player at the helm (WASD): any course, hunt or destination is dropped and the ship
@@ -2599,6 +2208,7 @@ class GameWorld(
     /** Making port: the world's half - a passenger bound here is paid off - then the game opens
      *  the port (see [WorldEvents.arrivedAtPort]). */
     fun arriveAtPort(port: ResolvedPort) {
+        playerInPort = true
         tavernTalk.calledAt(port.port.name)
         deliverPassenger(port)
         events.arrivedAtPort(port)

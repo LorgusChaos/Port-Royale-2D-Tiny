@@ -1,7 +1,9 @@
 package com.portroyale.tiny.diagnostics
 
-/** Which screen a [ShotRequest] opens. Port screens are entered by docking at [ShotRequest.port]. */
-enum class ShotScreen { MENU, SEA, HUB, MARKET, SHIPYARD, STATUS, FORTRESS, WAREHOUSE, TAVERN, NEWS, DOCKS }
+/** Which screen a [ShotRequest] opens. Port screens are entered by docking at [ShotRequest.port].
+ *  [SIEGE] is the sea off that port with pirates lying there, [RUINS] its market after they have
+ *  been in the town, [NEWS] what its tavern has to tell. */
+enum class ShotScreen { MENU, SEA, SIEGE, HUB, MARKET, RUINS, SHIPYARD, STATUS, FORTRESS, WAREHOUSE, TAVERN, NEWS, DOCKS }
 
 /**
  * A launch that opens one screen, renders it for a while, saves a screenshot and quits:
@@ -28,7 +30,7 @@ data class ShotRequest(
     val height: Int = 720
 ) {
     companion object {
-        const val USAGE = "--shot=<menu|sea|hub|market|shipyard|status|fortress|warehouse|tavern|news|docks> " +
+        const val USAGE = "--shot=<menu|sea|siege|hub|market|ruins|shipyard|status|fortress|warehouse|tavern|news|docks> " +
             "[--shot-out=<png path>] [--shot-frames=<n>] [--shot-seed=<n>] [--shot-port=<port name>] [--shot-size=<w>x<h>]"
 
         /** Null when the launch is an ordinary one (no --shot argument). Throws
