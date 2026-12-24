@@ -372,6 +372,13 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       role-based engagement everywhere, all the time, and the population problem was solved where
       it actually lived - a pirate only starts on shipping while on station, and every chase has an
       end. Events concentrate trouble; they no longer own it *(this release)*
+- [ ] **M10d** - orders for captains (noted 2026-12-24): today a captain puts to sea the moment he
+      is hired or given a ship, and choosing his route is one button that cycles the second port.
+      He should take the ship over and wait in port until he has orders, given on a proper route
+      screen: a route the player puts together by hand, or the whole decision left to him, ports
+      included. After the living prices of M17a - while
+      prices stand still there is one best route and nothing to choose - and before M11b, whose
+      track record is shown on that same screen
 - [ ] **M11b** - route safety: a simple track record per port pair ("N safe trips, M threat
       encounters"), shown when assigning a captain's route - deliberately not a numeric
       "danger score", to stay consistent with not handing the player a full picture upfront.
@@ -410,6 +417,16 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       only covered the city-hub sub-screens). M9's remaining content is the same work seen from
       the other side - its sub-screens are all functionally present, what is left of it is style -
       so both wait on M10c.
+
+- [ ] **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day),
+      in three parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
+      call at ports, the tavern has news. **M17b**: events with a cause, raids that hit a town's
+      stores, and a world that either runs as a whole or stands as a whole. **M17c**: ships with names
+      and tempers, and NPC fights that can be watched
+- [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
+      windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
+      load must equal pressing pause and releasing it; what becomes of a sunk trader's cargo; possibly
+      fresh prices over the whole map
 
 ### Agreed, not yet scheduled
 
