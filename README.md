@@ -3,19 +3,19 @@
 A small 2D hybrid of *Port Royale* and *Space Trader* - Caribbean trade, piracy, and naval
 combat, deliberately kept small in scope for a solo/hobby project.
 
-> **Status: v0.4.6.1 - early prototype.** Sailing, trading with a living dynamic market, random
-> sea events, ship upgrades, combat, historical factions with reputation, a living map of AI
-> ships that actually hunt down a target they've spotted, a small hired fleet of captains who
-> fight/flee/evade for themselves, warehouses/property, loans, autosave, audio, and a full main
-> menu with full save/load (the whole sea is saved, and a load carries on from the same moment)
-> are all playable in a rough form, under a hand-painted HUD and painted city windows; art and
-> content breadth are still early.
+> **Status: v0.4.6.2 - early prototype.** Sailing, trading on markets that the towns, the
+> merchantmen and you all move, random sea events, ship upgrades, combat, historical factions with
+> reputation, a living map of AI ships that carry real cargo, hunt down a target they've spotted
+> and lay siege to rich towns, a small hired fleet of captains who fight/flee/evade for themselves,
+> warehouses/property, loans, autosave, audio, and a full main menu with full save/load (the whole
+> sea is saved, and a load carries on from the same moment) are all playable in a rough form, under
+> a hand-painted HUD and painted city windows; art and content breadth are still early.
 > See [Roadmap](#roadmap).
 
 Inspired by *Port Royale* and *Space Trader* - not affiliated with or endorsed by either
 franchise's creators or publishers.
 
-## What's here in v0.4.6.1
+## What's here in v0.4.6.2
 
 - A hand-painted map of the Caribbean - jungle, mountain ridges, sandy shores and a turquoise
   shallow-water band along every coast - drawn over the real geography rather than an
@@ -39,10 +39,12 @@ franchise's creators or publishers.
   England, France, or the Netherlands - from Veracruz and the logwood coast in the west out to
   Barbados and Dutch Guiana in the south-east. Arriving at one opens a city hub with icon buttons
   for:
-  - a **market** - buy/sell ten goods with hand-drawn icons; a living supply level per port/good
-    drifts over time and responds to the player's own trading, on top of the port's fixed
-    historical bias and reputation with its owning faction. Goods notably cheap or scarce at a
-    port show as small framed icons under its name on the map;
+  - a **market** - buy/sell ten goods with hand-drawn icons. Every port keeps a store of every
+    good: the town fills it with what it makes and empties it of what it uses, merchantmen land and
+    load, and so do you. The price follows what is in it, on top of the port's fixed historical bias
+    and your standing with its owner. The dearest good and the cheapest show as small framed icons
+    under the port's name on the map, and a bold frame says the store is nearly empty, or nearly
+    full;
   - a **shipyard** - Ship Status (condition, upgrades, hull cleaning, repairs) is the primary
     screen; a "Buy a Ship" sub-screen offers six classes (Sloop/Cutter/Barque/Brigantine/Galleon/
     Man-of-War, each its own distinct hull livery) as a single row of cards;
@@ -55,7 +57,8 @@ franchise's creators or publishers.
     Market-like transfer screen;
   - a **Tavern** - hire a captain (a choice of three, each with a name, portrait, and stats) to
     run an independent trade route for you, or re-crew one who's already on the payroll but
-    between ships.
+    between ships - and ask around: up to three true things about the rest of the sea, from pirates
+    lying off a town to a harbour that has run out of sugar.
   A **Property** menu (icon under the minimap) lists everything stored across every city with
   anything in it, and a **Docks** screen (via the Shipyard) lists every ship you own that's
   currently in port, lets you rename them, and swap which one you're personally sailing.
@@ -100,9 +103,15 @@ franchise's creators or publishers.
 - **Pirates sail cruises**: out to a stretch of busy water, work it for a few minutes, then home to
   the lair. Only a pirate actually on station starts on shipping, which is what spreads them across
   the map instead of leaving them brawling outside their own front door.
-- **Regional raids with a naval response.** A band gathers at the lair, sails out in line astern,
-  and works a corridor between two ports. Each power musters its own squadron from its own harbour
-  and reinforces after losses. Ships that go down leave a mark on the water until the raid ends.
+- **Merchantmen carry real cargo.** There is one to a port. Each takes a good from where it is cheap
+  to where it is dear, goes into port and out of sight, and comes out some time later with another.
+  What it lands is cheaper there afterwards, and what the pirates sink never arrives.
+- **Raids with a cause and a consequence.** Pirates go where trade has lately been brisk, and success
+  makes them bolder. A band gathers at the lair, sails out in line astern, and works a corridor
+  between two ports or lies off a town. Each power sends its own squadron and reinforces after
+  losses. A siege ends with the pirates driven off, beaten back by the town's guns, or gone with its
+  three richest stores - and then the town rebuilds, and pays the top of its price for wood until it
+  has enough. Ships that go down leave a mark on the water until the raid ends.
 - **Damage lasts.** A hull carries its wear from one fight into the next and only heals in home
   waters, so a squadron that has been fighting all afternoon is one pirates start fancying their
   chances against - and a warship can genuinely be sunk.
@@ -111,7 +120,8 @@ franchise's creators or publishers.
 - Pirates roll a random tier (1-5, hull size/speed and reward scaled to match) and flee rather than
   engage a ship clearly stronger than them, and vice versa - every AI ship's sailing speed comes
   from the same ship-type table the player and hired captains use, not a separate hand-picked
-  number. Peaceful ships can be deliberately hunted down for loot. Ports are a safe harbor - no
+  number. Peaceful ships can be deliberately hunted down for loot: the one you are after is ringed
+  in gold, and your ship goes round whatever land is in the way. Ports are a safe harbor - no
   encounter ever triggers near one. Ships visibly dock - they disappear into a port on arrival (a
   slow purple glow marks where) and reappear only once you set off again. The world is already in
   motion when a game starts: ships begin partway through voyages, not all casting off at once.
@@ -132,6 +142,9 @@ franchise's creators or publishers.
   (clock icon) cycles a 1x-20x speed multiplier over the whole simulated world (ship movement,
   the clock, market drift, hull fouling, sea events) independent of the UI itself, for skipping
   past the boring stretches of a voyage.
+- **The world runs as a whole or stands as a whole.** It goes on while you lie in port, at 1x, and
+  under every window of the HUD. It stands in menus, on pause, in a fight and while there is a
+  message to read.
 - Music and sound: a rotating sailing playlist, a combat track, a port-arrival cue, and SFX for
   cannon fire/hits/coins/clicks/menu transitions - all controllable from Settings (volume slider
   + mute).
@@ -298,7 +311,7 @@ Rough milestone plan, Windows first, with a runnable build checked at the end of
 - [x] **M8c** - port hub redesign: a new AI-generated frame background replaces the generic panel,
       with the city name and gold/cargo centered in its nameplate, each destination's name
       overlaid on its own icon's board instead of a separate label, and a close (X) control
-      replacing the old "Set Sail" text button *(this release)*
+      replacing the old "Set Sail" text button
 - **M8b** - Android/macOS builds - *moved to post-release* (decided 2026-10-22). Shipping on
       other platforms before the main project is released buys nothing. The *ability* to do it
       must not be lost, though: platform-specific code stays out of `core`, which is what the
@@ -357,7 +370,7 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       A flat one-in-eight chance ignores the flag entirely, keeping a territory a bias rather than
       a fence. Warships patrol out and back; pirates sortie from the Sea of Pirates and return to
       it. The lair sits in the empty northern Gulf on purpose - a nest on a shipping crossroads is
-      a permanent blockade of that trade, not a source of danger *(this release)*
+      a permanent blockade of that trade, not a source of danger
 - [x] **M11d** - regional events and a military response: a band of pirates gathers, sails out in
       line astern and works a corridor between two ports; each power musters its own squadron from
       its own harbour, reinforces after losses, and fights it out with the same combat maths the
@@ -370,7 +383,7 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       identical pirate fifty units outside it sailed politely past them. The rule was replaced with
       role-based engagement everywhere, all the time, and the population problem was solved where
       it actually lived - a pirate only starts on shipping while on station, and every chase has an
-      end. Events concentrate trouble; they no longer own it *(this release)*
+      end. Events concentrate trouble; they no longer own it
 - [ ] **M10d** - orders for captains (noted 2026-12-24): today a captain puts to sea the moment he
       is hired or given a ship, and choosing his route is one button that cycles the second port.
       He should take the ship over and wait in port until he has orders, given on a proper route
@@ -392,14 +405,14 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       derived rather than declared. Navies now react in three steps instead of one (indifferent /
       picks fights it wins / hunts you), and four reputation bars sit in the HUD so a sale's
       trade-off is visible as it happens. Hired captains' sales count exactly like your own
-      *(this release)*
+     
 - [x] **M14b** - world expansion: the port roster grew from twelve to twenty-eight, and the
       per-faction split from 7/3/1/1 to 9/8/6/5. Both mattered: M14's reputation runs off *share
       of sales revenue*, so a power holding one harbour could only be courted by pushing a quarter
       of all trade through it. The empty western third of the map is filled too - and not with
       Spain alone, though the region historically was Spanish: Roatan, the Mosquito Coast and Old
       Providence were real English footholds in Spain's own sea, which keeps the west interesting
-      rather than merely populated *(this release)*
+      rather than merely populated
 - [ ] **M15** - economy balance pass, now with real thresholds to calibrate against (status
       ceilings, captain hiring costs, the M14 reputation penalty) instead of placeholders. A must: a
       big hold has to be worth having. Today a price is on the floor after 12 to 25 units sold, while
@@ -409,7 +422,7 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       port hub's. It does not contradict M16 being last, because these are the pieces M10c cannot
       move - a gold board, a minimap and a calendar will be a gold board, a minimap and a calendar
       whatever boarding and gun counts turn out to need. What waits is the screens whose *controls*
-      M10c will change, the shipyard's and combat's *(this release)*
+      M10c will change, the shipyard's and combat's
 - [ ] **M16** - full UI/UX polish pass: every remaining menu, icon, and interactive element
       (main menu, settings, save/load, combat screen, HUD/minimap chrome, Property, and every
       city-hub sub-screen) restyled to the same standard as the port hub redesign (M8c) -
@@ -419,14 +432,18 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       the other side - its sub-screens are all functionally present, what is left of it is style -
       so both wait on M10c.
 
-- [ ] **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day),
-      in four parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
-      call at ports, the tavern has news. **M17b**: raids with a cause and a consequence, on towns
-      and on the open sea, and a world that either runs as a whole or stands as a whole. **M17c**:
-      ships with names and tempers, NPC fights that take time and can be watched and joined, finds only
-      where a ship really went down (no more random points), and a pause before a lost ship is replaced.
-      **M17d**: a siege one can see - a cordon across the harbour mouth, a squadron that makes straight for
-      it, and a storm fought out against the guns of the fort
+- **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day), in
+  four parts:
+- [x] **M17a** - trade that leaves traces: towns make and use goods of their own, traders carry real
+      cargo and call at ports, the tavern has news *(this release)*
+- [x] **M17b** - raids with a cause and a consequence, on towns and on the open sea, and a world that
+      either runs as a whole or stands as a whole *(this release)*
+- [ ] **M17c** - ships with names and tempers, NPC fights that take time and can be watched and joined,
+      finds only where a ship really went down (no more random points), and a pause before a lost ship
+      is replaced
+- [ ] **M17d** - a siege one can see: a cordon across the harbour mouth, a squadron that makes straight
+      for it, and a storm fought out against the guns of the fort. And enemies that take notice of each
+      other whenever they meet, instead of shoving past
 - [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
       load must equal pressing pause and releasing it; other prizes for a trader the player sinks, in

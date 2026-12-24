@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.4.6.2] - 2026-12-24
+
+A living world, the first two parts of it (M17a and M17b): trade that leaves traces, and raids with a
+cause and a consequence.
+
+### Added
+- **Towns make and use goods of their own.** Every port has a store of every good, filled by what the
+  town makes and emptied by what it uses, each going up and down by itself; what comes and goes by sea
+  moves the same stores. Towns come in three sizes, and a big one swallows more before its price gives.
+- **Merchantmen carry real cargo.** There is one to a port. Each takes a good from where it is cheap to
+  where it is dear, turns in to the town and out of sight, lands it - the good rises over the roofs -
+  and comes out with another. One that is sunk is a cargo that never arrives.
+- **News in the tavern.** "Ask around" tells up to three true things: what the pirates are about, where
+  something has run out, a glut, a bad year, a cargo that was lost.
+- **Sieges.** Pirates go where trade has been brisk. They lie off a town until its warships drive them
+  away, its own guns beat them back, or they carry off its three richest stores - and then it rebuilds,
+  and pays the top price for wood until it has enough. Meanwhile nothing sails from there, and
+  merchantmen on their way turn back.
+- A ring round the ship the player is hunting.
+
+### Changed
+- **The world runs as a whole or stands as a whole.** In port, in the journal and under every window of
+  the HUD the sea goes on, in port at 1x; in menus, on pause, in a fight and while there is a message to
+  read, all of it stands.
+- Two goods under each port on the map, the dearest and the cheapest; a bold frame says the store is
+  nearly empty, or nearly full.
+- Saving and loading is the same as pausing: a save made in port loads in port, unread messages and the
+  game's speed come back.
+- **The hunt goes round the land.** A ship sent after another is steered by the route finder like any
+  other voyage, and is told when the prey has got away, reached port or been sunk by somebody else.
+- A window tells of a raid only if it is the player's business: near by, on the route of one of their
+  captains, or at a town where they keep a warehouse. The taverns tell of the rest.
+- The land/sea mask is made from the painted map by a script (`tools/art/land_mask.py`), and a test
+  compares the two.
+
+### Fixed
+- **Ships sailed over the beach.** The mask was a little smaller than the painted land along most of the
+  coast, and the tip of every other cape was open water to a ship.
+- Ships no longer lie against a harbour's shore, nor against a coast with the player near by.
+- A pirate running from the player ran up against the edge of the map and crawled along it.
+- A captain given another far port on the way home stays on the course he is on, instead of being
+  somewhere else on the map in an instant.
+
 ## [0.4.6.1] - 2026-11-14
 
 A full code review, worked through: 44 findings, each fixed with a test that failed on the old

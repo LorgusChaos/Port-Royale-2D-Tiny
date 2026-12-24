@@ -41,7 +41,8 @@ Any new or replaced picture goes through the `art` skill (`.claude/skills/art/SK
   ```
   ./gradlew.bat -q :lwjgl3:run --args="--shot=market --shot-port=Havana --shot-seed=1"
   ```
-  Screens: menu, sea, hub, market, shipyard, status, fortress, warehouse, tavern, docks. Also
+  Screens: menu, sea, siege, hub, market, ruins, shipyard, status, fortress, warehouse, tavern, news,
+  docks. Also
   `--shot-out=<png>` (default `lwjgl3/build/shots/<screen>.png`, relative to `lwjgl3/`),
   `--shot-frames=<n>` (30), `--shot-size=<w>x<h>` (1280x720). It prints `SHOT <path>` and exits;
   it always starts a new game (never a save) and writes no session log. Parsing lives in
