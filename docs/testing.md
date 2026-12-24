@@ -62,5 +62,10 @@ course every second. `PilotTest` now sails every passage out and straight back, 
 corner in a moment, and `GameWorldAiUpdateTest` sails the whole world for an hour and expects the
 watchdog to have nothing to say about any harbour.
 
+A world with nobody at the keyboard has a blind spot of its own: **what ships do about the player.** With
+the player lying off each harbour in turn, pirates that ran from them spent four fifths of the time
+against the beach, and none of the hours above had shown it. Put a player in it, once in a hull pirates
+hunt and once in one they run from, wherever the rule under test looks at `shipPosition`.
+
 Write the failing voyage first. If a movement test passes before the fix, the diagnosis is wrong —
 that happened here, and it stopped a plausible-but-wrong fix from shipping.

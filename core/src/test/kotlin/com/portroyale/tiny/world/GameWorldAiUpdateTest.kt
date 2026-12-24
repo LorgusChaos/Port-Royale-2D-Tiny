@@ -189,32 +189,47 @@ class GameWorldAiUpdateTest {
         GameRandom.withSeed(SEED) {
             val havana = ports.first { it.port.name == "Havana" }
             val trader = unarmedTrader(havana.approachPoint)
-            world.aiShips += trader
-
-            val reports = watchdogReports {
-                var t = 0f
-                while (t < 300f) {
-                    world.routeBudget = ROUTES_PER_TICK
-                    world.updateAiShips(TICK)
-                    // Held where she lies whatever her pilot does, so that this stays a test of the
-                    // watchdog and not of whatever happens to catch a ship next.
-                    trader.position.set(havana.approachPoint)
-                    world.runWatchdog(TICK, TICK)
-                    t += TICK
-                }
-            }.filter { OUT_OF_HARBOUR in it }
-
+            val reports = heldInHarbour(trader, havana)
             assertEquals(1, reports.size, "one hull, one line: $reports")
             assertTrue("#${trader.id}" in reports.single() && "Havana" in reports.single(), reports.single())
         }
+    }
+
+    /** A pirate that would hunt the player if only they left the harbour set out afresh every tick,
+     *  and with each such start the watchdog's count began again. */
+    @Test
+    fun `and names it with the player lying in the same harbour as well`() {
+        GameRandom.withSeed(SEED) {
+            val havana = ports.first { it.port.name == "Havana" }
+            world.shipPosition.set(havana.approachPoint)
+            assertTrue(world.isNearAnyPort(world.shipPosition) && !world.playerInPort)
+            val hunter = pirate(havana.approachPoint)
+            assertEquals(1, heldInHarbour(hunter, havana).size)
+        }
+    }
+
+    /** What the watchdog says of [ship] kept in [harbour] for five minutes, whatever her pilot does:
+     *  a test of the watchdog, not of whatever happens to catch a ship next. */
+    private fun heldInHarbour(ship: AiShip, harbour: ResolvedPort): List<String> {
+        world.aiShips += ship
+        return watchdogReports {
+            var t = 0f
+            while (t < 300f) {
+                world.routeBudget = ROUTES_PER_TICK
+                world.updateAiShips(TICK)
+                ship.position.set(harbour.approachPoint)
+                world.runWatchdog(TICK, TICK)
+                t += TICK
+            }
+        }.filter { OUT_OF_HARBOUR in it }
     }
 
     @Test
     fun `an hour of the whole world leaves no hull caught in harbour`() {
         // The pilot is tested on its own in PilotTest. Here the whole fleet sails at once, with
         // chases, flights, raids and crowding all pushing hulls off the courses they were given. The
-        // player lies in port and takes no part: a ship can be kept in harbour by hunting them or
-        // running from them, and that is another matter.
+        // player lies in port and takes no part: a pirate with no way out but past them can be kept
+        // in harbour, and that is another matter.
         GameRandom.withSeed(SEED) {
             world.shipPosition.set(ports.first().worldPos)
             world.playerInPort = true
@@ -307,6 +322,209 @@ class GameWorldAiUpdateTest {
 
             assertTrue(chased, "the brigantine never went after the merchantman")
             assertFalse(prey in world.aiShips, "the brigantine kept station off the merchantman and never took it")
+        }
+    }
+
+    // --- the player about, and a shore ---------------------------------------------------------
+
+    /**
+     * Straight away from the player used to be the only way a pirate ran, and near a coast that is
+     * the beach: it lay against it for as long as the player stayed. So: the player off every harbour
+     * in turn, a weaker pirate on the landward side of them, and the pirate has to get clear.
+     */
+    @Test
+    fun `a pirate running from the player gets clear of them and of the shore`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            var tried = 0
+            for (harbour in ports) {
+                // The player to seaward, the pirate between them and the land.
+                val off = (0 until 360 step 10).map { Vector2(170f, 0f).rotateDeg(it.toFloat()).add(harbour.worldPos) }
+                    .filter { worldMap.isWater(it.x, it.y) }.maxByOrNull { worldMap.clearanceCellsAt(it.x, it.y) } ?: continue
+                val inshore = harbour.approachPoint.cpy().lerp(off, 0.55f)
+                if (!worldMap.isWater(inshore.x, inshore.y) || worldMap.findPath(inshore, off).isNullOrEmpty()) continue
+                tried++
+                world.aiShips.clear()
+                world.shipPosition.set(off)
+                val runner = pirate(inshore, tier = 2).also {
+                    it.voyage = PirateVoyage.CRUISING
+                    it.cruisingGround = inshore.cpy()
+                    it.cruiseSecondsLeft = 1e6f
+                }
+                world.aiShips += runner
+
+                var clear = false
+                var stood = 0f
+                val mark = runner.position.cpy()
+                sail(120f) {
+                    if (mark.dst(runner.position) > 10f) { mark.set(runner.position); stood = 0f } else stood += TICK
+                    assertTrue(stood < 10f, "lying against the shore off ${harbour.port.name}, ${runner.position}")
+                    clear = runner.position.dst(off) >= Encounters.SIGHT_RADIUS
+                    clear
+                }
+                assertTrue(clear, "two minutes on and still in sight of the player off ${harbour.port.name}")
+            }
+            assertTrue(tried > 20, "only $tried harbours had room for the test")
+        }
+    }
+
+    /** Off Demerara, in the corner of the map, there is a bay with one way out of it. */
+    @Test
+    fun `a pirate with nowhere to run but past the player stops running for a while and breaks out`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            val off = Vector2(3955f, 250f)
+            world.shipPosition.set(off)
+            val runner = pirate(Vector2(3964f, 130f), tier = 2).also {
+                it.voyage = PirateVoyage.CRUISING
+                it.cruisingGround = Vector2(3800f, 500f)
+                it.cruiseSecondsLeft = 1e6f
+            }
+            world.aiShips += runner
+            var gaveUp = false
+            sail(90f) { if (runner.fleeCommitment < 0f) gaveUp = true; runner.position.dst(off) > Encounters.SIGHT_RADIUS && runner.position.y > off.y }
+            assertTrue(gaveUp, "found a way out of a bay that has none")
+            assertTrue(runner.position.y > off.y, "still going round and round in the bay, at ${runner.position}")
+        }
+    }
+
+    @Test
+    fun `no course to be had this moment is not the same as no way out`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            world.shipPosition.set(openSea)
+            val runner = pirate(openSea.cpy().add(100f, 0f), tier = 2)
+            world.aiShips += runner
+            world.routeBudget = 0
+            repeat(50) { world.updateAiShips(TICK) }
+            assertEquals(0f, runner.fleeCommitment, "gave up looking, or took a course it was never given")
+            sail(5f)
+            assertTrue(runner.fleeCommitment > 0f, "and does not run when it can")
+            assertTrue(runner.position.dst(openSea) > 120f)
+        }
+    }
+
+    /**
+     * It can take asking about every bearing there is, and a course is the dearest thing in a frame:
+     * one ship may not have the whole allowance, and must not take the end of it for the end of the
+     * sea. Rare, for the first bearing nearly always does, so here are two of the thirteen places
+     * where it took more, out of seven thousand tried.
+     */
+    @Test
+    fun `a pirate looking for a way out leaves courses for the others, and goes on where it left off`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            // Time stands still, so that nothing but the allowance matters.
+            fun findsWayOut(playerAt: Vector2, at: Vector2, allowance: Int): Boolean {
+                val runner = pirate(at, tier = 2)
+                world.shipPosition.set(playerAt)
+                world.aiShips.clear()
+                world.aiShips += runner
+                var ticks = 0
+                while (runner.fleeCommitment == 0f) {
+                    world.routeBudget = allowance
+                    world.updateAiShips(0f)
+                    // Two to look for a way out, and one to go about her business on meanwhile.
+                    assertTrue(allowance - world.routeBudget <= 3, "one ship had ${allowance - world.routeBudget} courses in one tick")
+                    assertTrue(++ticks <= 10, "still looking")
+                }
+                return runner.fleeCommitment > 0f
+            }
+            for (allowance in listOf(ROUTES_PER_TICK, 1)) {
+                assertTrue(
+                    findsWayOut(Vector2(2804.8f, 745.2f), Vector2(2804.8f, 595.2f), allowance),
+                    "off Curacao the third course asked for leads clear, $allowance to be had in a tick"
+                )
+                assertFalse(
+                    findsWayOut(Vector2(2484.8f, 1304.8f), Vector2(2594.8f, 1304.8f), allowance),
+                    "a way out of the bay of Port-au-Prince past a player in the middle of it"
+                )
+            }
+        }
+    }
+
+    /** One thing at a time: a lookout's course round a warship knows nothing of the player, and could
+     *  lead straight back to them. */
+    @Test
+    fun `a pirate running from the player does not change course for a warship as well`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            world.shipPosition.set(openSea)
+            val runner = pirate(openSea.cpy().add(100f, 0f), tier = 2)
+            val warship = AiShip(
+                role = AiShipRole.MILITARY, faction = Faction.SPAIN, spritePath = "w.png", tint = Color.WHITE,
+                speed = 10f, maxHull = 900, minDamage = 40, maxDamage = 60, goldReward = 300, tier = 5,
+                position = openSea.cpy().add(250f, 0f)
+            )
+            assertTrue(Encounters.shouldAvoid(runner, warship), "not a warship she would mind")
+            world.aiShips += listOf(runner, warship)
+            sail(3f)
+            assertTrue(runner.fleeCommitment > 0f)
+            assertNull(runner.avoidedThreat, "took her eyes off the player")
+            assertEquals(runner.destination, runner.path.last())
+        }
+    }
+
+    @Test
+    fun `a pirate that meets the player again runs again at once, whatever course it is on`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            world.shipPosition.set(openSea)
+            val runner = pirate(openSea.cpy().add(100f, 0f), tier = 2)
+            world.aiShips += runner
+            sail(60f) { runner.position.dst(openSea) > Encounters.SIGHT_RADIUS + 5f }
+            sail(1f)
+            assertEquals(0f, runner.fleeCommitment, "the last meeting is not over")
+
+            // The player turns up across the course she is on, well short of where it leads.
+            runner.path = listOf(runner.position.cpy().add(300f, 0f))
+            runner.pathIndex = 0
+            world.shipPosition.set(runner.position).add(150f, 0f)
+            var nearest = Float.MAX_VALUE
+            sail(15f) { nearest = minOf(nearest, runner.position.dst(world.shipPosition)); false }
+            assertTrue(nearest > 80f, "sailed to within ${nearest.toInt()} of the ship it is supposed to run from")
+        }
+    }
+
+    /** She takes nine seconds to come about, and for a while that passed for lying against a shore. */
+    @Test
+    fun `a galleon that sights her prize dead astern in open water comes about and gives chase`() {
+        GameRandom.withSeed(SEED) {
+            val hunter = hunterOfClass(ShipTypes.GALLEON, openSea).let { slow ->
+                AiShip(
+                    role = AiShipRole.PIRATE, faction = null, spritePath = slow.spritePath, tint = Color.WHITE,
+                    speed = slow.speed, maxHull = slow.maxHull, minDamage = 1, maxDamage = 2, goldReward = 150, tier = 5,
+                    position = openSea.cpy(), maneuverability = slow.maneuverability
+                )
+            }
+            hunter.headingDeg = 0f
+            world.shipPosition.set(openSea).add(-160f, 0f)
+            world.aiShips += hunter
+            sail(14f)
+            assertTrue(hunter.isPursuing, "gave the chase up while still turning")
+            assertTrue(hunter.position.dst(world.shipPosition) < 160f)
+        }
+    }
+
+    /** It backed off the shore a little and ran at it again, and every such step started the count of
+     *  blocked moments from nothing: measured at four minutes, for as long as the player lay there. */
+    @Test
+    fun `a pirate held off from the player by a strip of land gives the chase up`() {
+        GameRandom.withSeed(SEED) {
+            world.shipPosition.set(2234f, 2014f) // off Nassau, a cay between the two of them
+            val hunter = pirate(Vector2(2119f, 2081f), tier = 5).also {
+                it.voyage = PirateVoyage.CRUISING
+                it.cruisingGround = it.position.cpy()
+                it.cruiseSecondsLeft = 1e6f
+            }
+            world.aiShips += hunter
+
+            var chased = false
+            sail(45f) { if (hunter.isPursuing) chased = true; chased && !hunter.isPursuing }
+
+            assertTrue(chased, "never went after the player at all")
+            assertFalse(hunter.isPursuing, "still running at the shore after three quarters of a minute")
+            assertTrue(hunter.giveUpCooldown > 60f, "and about to begin again")
         }
     }
 

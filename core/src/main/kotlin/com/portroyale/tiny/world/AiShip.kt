@@ -117,6 +117,9 @@ class AiShip(
      *  forth instead of running. */
     var fleeingFrom: AiShip? = null
     var fleeCommitment: Float = 0f
+    /** Which bearing a pirate getting out of the player's way is to try next - see
+     *  GameWorld.courseClearOf. */
+    var flightBearing: Int = 0
 
     /** Which leg of its cruise a pirate is on, and where it is going to work. Traders and
      *  warships ignore both. */
@@ -167,9 +170,7 @@ class AiShip(
      * in the last five seconds?" means nothing there - harbours are where ships arrive, come
      * about and go out again - so ships near a port were excused altogether, and hulls caught
      * against a harbour's own shore for an hour at a time went unreported. "Has it left at all?"
-     * is a fair question anywhere.
-     *
-     * Not saved: a load only puts the watchdog's question off by a couple of minutes.
+     * is a fair question anywhere, and a pursuer held off by a strip of land is told by it too.
      */
     val berthMark: Vector2 = position.cpy()
     var berthedFor: Float = 0f

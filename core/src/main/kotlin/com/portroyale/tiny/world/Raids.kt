@@ -688,6 +688,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
         val wake = head.wake
         if (wake.size < 2) return
         afloat.drop(1).forEachIndexed { order, follower ->
+            if (world.runsFromPlayer(follower)) return@forEachIndexed // each for herself, until that is over
             val station = wake.lastIndex - FORMATION_TRAIL_WAYPOINTS * (order + 1)
             if (station < 0) return@forEachIndexed // the wake is not long enough to hold station in yet
             val post = wake[station]

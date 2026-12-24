@@ -1,5 +1,6 @@
 package com.portroyale.tiny.world
 
+import com.badlogic.gdx.math.Intersector
 import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.combat.CombatOutcome
@@ -88,6 +89,10 @@ private val PIRATE_FLEE_AWARENESS_RADIUS = Encounters.SIGHT_RADIUS
  *  updatePursuit. Long enough to round a small obstruction, short enough that a ship never looks
  *  parked. */
 private const val PURSUIT_BLOCKED_GIVE_UP_SECONDS = 3f
+/** And how long it may go on without getting further than a ship's length from one spot. A Galleon
+ *  that has sighted her prize dead astern takes nine seconds to come about and four more to get that
+ *  far; nobody in open water takes longer. */
+private const val PURSUIT_PINNED_SECONDS = 20f
 /** How close two AI ships have to be before they start easing away from each other - a full
  *  Galleon length, see WorldScale.HULL_CLEARANCE. */
 private val SHIP_SEPARATION_RADIUS = WorldScale.HULL_CLEARANCE
@@ -118,6 +123,20 @@ private const val ATTACK_COOLDOWN_MAX = 40f
 private val LOOKOUT_RADIUS = Encounters.SIGHT_RADIUS
 /** How wide a berth a re-laid course gives the threat. */
 private const val THREAT_AVOID_RADIUS = 140f
+/** How far off the player a pirate running from them means to get, and the bearings it tries, in
+ *  degrees off straight away. */
+private const val FLIGHT_CLEARANCE = 360f
+private val FLIGHT_BEARINGS = floatArrayOf(0f, 30f, -30f, 60f, -60f, 90f, -90f, 120f, -120f)
+/** How far round a bearing's mark to look for water: a little way, or it would be another bearing. */
+private const val FLIGHT_WATER_SEARCH_CELLS = 6
+private const val FLIGHT_COURSES_PER_TICK = 2
+/** A course that comes this much nearer the player than the pirate is already is one past them. */
+private const val FLIGHT_NO_NEARER = 0.7f
+/** How long a course away is left alone before it may be thought better of. */
+private const val FLIGHT_RECONSIDER_SECONDS = 2f
+/** How long a pirate that found none goes about its business before it looks again: long enough to
+ *  get past the player in the mouth of a bay, instead of turning back half way over and over. */
+private const val FLIGHT_RETRY_SECONDS = 20f
 /** Seconds between lookout checks - pathfinding is not free, and a ship does not need to
  *  reconsider its whole route sixty times a second. */
 private const val THREAT_CHECK_INTERVAL = 2f
@@ -143,7 +162,7 @@ private const val BERTH_RADIUS = WorldScale.GALLEON_LENGTH
  * Nothing afloat in this world lies off a port: a ship arrives, comes about and goes out again. Measured
  * over fifty hours with the player taking no part, the longest honest stay was about a minute;
  * hulls that were really caught stayed for anything up to many hours. A player lying close outside
- * a harbour can keep a ship in it for longer, by being hunted or run from, so the report says how
+ * a harbour can still keep a pirate in it that has no way out but past them, so the report says how
  * far off they are. Traders do stop to load and unload, but not here: they are out of the sea
  * altogether while they do - see [GameWorld.harboured].
  */
@@ -915,15 +934,20 @@ class GameWorld(
             // nor be given anywhere to go, and would sit there for the rest of the session.
             if (!worldMap.isWater(ship.position.x, ship.position.y)) refloat(ship)
             repairInHomeWaters(ship, delta)
-            if (ship.role == AiShipRole.PIRATE && ship.tier < myTier && !playerInPort &&
-                shipPosition.dst(ship.position) < PIRATE_FLEE_AWARENESS_RADIUS
-            ) {
-                if (fleeFromPlayer(ship, delta)) continue
+            if (runsFromPlayer(ship)) {
+                // Nothing else is on her mind: not a prize, nor whoever else is about.
+                keepClearOfPlayer(ship, delta)
+            } else {
+                // The player is out of sight, and the next time they are met is another matter.
+                if (ship.role == AiShipRole.PIRATE) {
+                    ship.fleeCommitment = 0f
+                    ship.flightBearing = 0
+                }
+                updateFlight(ship, delta)
+                avoidThreatIfNeeded(ship, delta)
+                if (updatePursuit(ship, delta)) continue
+                if (closeWithQuarry(ship, delta)) continue
             }
-            updateFlight(ship, delta)
-            avoidThreatIfNeeded(ship, delta)
-            if (updatePursuit(ship, delta)) continue
-            if (closeWithQuarry(ship, delta)) continue
             if (ship.pathIndex >= ship.path.size) {
                 // Asking for a route and being given nothing used to end the matter: the path
                 // stayed empty, the same question was asked again next frame, and the ship sat
@@ -966,8 +990,8 @@ class GameWorld(
 
     /** M11: a hostile ship that spots a target (the player, or any active fleet captain's ship)
      *  within [PIRATE_FLEE_AWARENESS_RADIUS] breaks off its patrol and heads straight for it -
-     *  the counterpart to fleeFromPlayer, same straight-line-no-pathfinding approach and the same
-     *  reason (recomputing a real path every frame toward a moving target is wasted work; this
+     *  the counterpart to [keepClearOfPlayer], but steered straight at the target with no course
+     *  laid (recomputing a real path every frame toward a moving target is wasted work; this
      *  bails out on hitting land rather than risk crossing it). Once locked onto a target it
      *  won't retarget mid-chase (see ship.isPursuing) - reconsidering every frame would mean a
      *  target juking sideways instantly "erases" the fact it was ever spotted, which reads as the
@@ -999,7 +1023,8 @@ class GameWorld(
             var bestDist = PIRATE_FLEE_AWARENESS_RADIUS
             var bestCaptain: Captain? = null
             var found = false
-            if (!playerInPort && player.ship.attackable && isHostile(ship, shipTier(player.ship))) {
+            // Nobody sets out after a ship in safe water, only to think better of it the same moment.
+            if (!playerInPort && player.ship.attackable && !isNearAnyPort(shipPosition) && isHostile(ship, shipTier(player.ship))) {
                 val dist = ship.position.dst(shipPosition)
                 if (dist < bestDist) {
                     bestDist = dist
@@ -1012,7 +1037,7 @@ class GameWorld(
                 if (!isHostile(ship, shipTier(ownedShip.shipType))) continue
                 val pos = fleetShipTransform(captain)?.first ?: continue
                 val dist = ship.position.dst(pos)
-                if (dist < bestDist) {
+                if (dist < bestDist && !isNearAnyPort(pos)) {
                     bestDist = dist
                     bestCaptain = captain
                     found = true
@@ -1021,6 +1046,9 @@ class GameWorld(
             if (!found) return false
             ship.isPursuing = true
             ship.pursuingCaptain = bestCaptain
+            // Wherever she lay before is no part of this chase - see PURSUIT_PINNED_SECONDS.
+            ship.berthMark.set(ship.position)
+            ship.berthedFor = 0f
         }
 
         val targetPos = ship.pursuingCaptain?.let { fleetShipTransform(it)?.first } ?: shipPosition
@@ -1030,6 +1058,14 @@ class GameWorld(
         // parked at a port's doorstep indefinitely after the player slipped inside.
         if (dist > PIRATE_FLEE_AWARENESS_RADIUS * PURSUIT_GIVE_UP_MULTIPLIER || isNearAnyPort(targetPos)) {
             abandonPursuit(ship)
+            return false
+        }
+        // Under way all this time and still where she was: there is land between them. The count of
+        // blocked moments below misses it, for she backs off the shore a little, runs at it again,
+        // and every such step starts that count from nothing - a pirate and a player on two sides
+        // of a cay near Nassau kept it up for four minutes.
+        if (ship.berthedFor >= PURSUIT_PINNED_SECONDS) {
+            giveUpBlockedPursuit(ship)
             return false
         }
         val dx = targetPos.x - ship.position.x
@@ -1048,18 +1084,20 @@ class GameWorld(
         // could never reach. Fall back to the patrol path this frame, and give up the chase if
         // the way stays blocked.
         ship.pursuitBlockedFor += delta
-        if (ship.pursuitBlockedFor >= PURSUIT_BLOCKED_GIVE_UP_SECONDS) {
-            // Worth logging even though it is now handled: a ship repeatedly getting boxed in at
-            // the same spot is how a map problem announces itself.
-            GameLog.log(
-                GameLog.Category.AI,
-                "${ship.displayName} gave up a chase - blocked by land for " +
-                    "${PURSUIT_BLOCKED_GIVE_UP_SECONDS}s at ${ship.position.x.toInt()}, ${ship.position.y.toInt()}"
-            )
-            abandonPursuit(ship)
-            ship.giveUpCooldown = GIVE_UP_COOLDOWN_CAUTIOUS
-        }
+        if (ship.pursuitBlockedFor >= PURSUIT_BLOCKED_GIVE_UP_SECONDS) giveUpBlockedPursuit(ship)
         return false
+    }
+
+    private fun giveUpBlockedPursuit(ship: AiShip) {
+        // Worth logging even though it is now handled: a ship repeatedly getting boxed in at
+        // the same spot is how a map problem announces itself.
+        GameLog.log(
+            GameLog.Category.AI,
+            "${ship.displayName} gave up a chase - blocked by land at " +
+                "${ship.position.x.toInt()}, ${ship.position.y.toInt()}"
+        )
+        abandonPursuit(ship)
+        ship.giveUpCooldown = GIVE_UP_COOLDOWN_CAUTIOUS
     }
 
     /** Runs the invariant checks (see [WorldWatchdog]). Every one of these is a state the world
@@ -1509,6 +1547,8 @@ class GameWorld(
         // never consulted before, so a hunter could drop one target and seize the next two and a
         // half seconds later - which is no give-up at all.
         if (hunter.giveUpCooldown > 0f) return null
+        // Nor does one that is getting out of the player's way.
+        if (runsFromPlayer(hunter)) return null
         // A pirate on a raid has come for cargo, and does not go looking for a fight with the navy.
         val afterCargoOnly = hunter.role == AiShipRole.PIRATE && raids.active?.holds(hunter) == true
         val candidate = aiShips
@@ -1761,20 +1801,87 @@ class GameWorld(
         return true
     }
 
-    /** An outmatched pirate's panic move: sail directly away from the player, ignoring its
-     *  current patrol path entirely (resumed automatically once it's out of
-     *  [PIRATE_FLEE_AWARENESS_RADIUS], since neither pathIndex nor path was touched). No
-     *  pathfinding involved, so it bails out (returns false, letting normal path movement run
-     *  instead for this frame) rather than risk sailing straight onto land. */
-    private fun fleeFromPlayer(ship: AiShip, delta: Float): Boolean {
-        val dx = ship.position.x - shipPosition.x
-        val dy = ship.position.y - shipPosition.y
-        val dist = Vector2(dx, dy).len().coerceAtLeast(0.01f)
-        val nx = dx / dist
-        val ny = dy / dist
-        // Plain hull speed: a ship cannot sail faster than it sails because it is frightened.
-        return steer(ship, nx, ny, delta)
+    /** Whether [ship] is a pirate with the player in sight and no stomach for a fight with them. */
+    internal fun runsFromPlayer(ship: AiShip): Boolean =
+        ship.role == AiShipRole.PIRATE && !playerInPort && ship.tier < shipTier(player.ship) &&
+            shipPosition.dst(ship.position) < PIRATE_FLEE_AWARENESS_RADIUS
+
+    /**
+     * An outmatched pirate getting out of the player's way.
+     *
+     * It used to steer straight away from the player and nowhere else, and near a coast straight
+     * away is soon the beach. There it lay for as long as the player stayed about: with a Galleon
+     * waiting off each harbour in turn, pirates running from it spent four fifths of the time
+     * aground in all but name. So it is a course like any other in this game, laid by the
+     * pathfinder round the player to open water further off, and then held - the same thing
+     * [updateFlight] does for a merchantman. No faster than she sails: fright lends no speed.
+     *
+     * One that has no way out but past the player goes about its business instead, and asks again a
+     * little later. [AiShip.fleeCommitment] below zero is that wait.
+     */
+    private fun keepClearOfPlayer(ship: AiShip, delta: Float) {
+        breakOffChase(ship, rest = false)
+        abandonPursuit(ship)
+        if (ship.fleeCommitment < 0f) {
+            ship.fleeCommitment = (ship.fleeCommitment + delta).coerceAtMost(0f)
+            return
+        }
+        ship.fleeCommitment = (ship.fleeCommitment - delta).coerceAtLeast(0f)
+        val next = ship.path.getOrNull(ship.pathIndex)
+        // A course that has come to lead past the player is no longer one away from them. Not
+        // asked in the first moments: to get round a headland a ship may have to close a little.
+        val settled = ship.fleeCommitment > Encounters.FLIGHT_COMMITMENT_SECONDS - FLIGHT_RECONSIDER_SECONDS
+        val leadsBack = next != null && leadsPast(ship.position, next, shipPosition)
+        if (next != null && ship.fleeCommitment > 0f && (settled || !leadsBack)) return
+        val course = courseClearOf(ship, shipPosition)
+        if (course == null) {
+            // Every bearing tried and none any good; or there is more to try, next tick.
+            if (ship.flightBearing >= FLIGHT_BEARINGS.size) {
+                ship.flightBearing = 0
+                ship.fleeCommitment = -FLIGHT_RETRY_SECONDS
+            }
+            return
+        }
+        ship.flightBearing = 0
+        ship.path = course
+        ship.pathIndex = 0
+        ship.destination = course.last().cpy()
+        ship.fleeCommitment = Encounters.FLIGHT_COMMITMENT_SECONDS
+        ship.routeRelays++
     }
+
+    /**
+     * A course for [ship] to water well clear of [threat], as nearly straight away from it as the
+     * land allows, and not past it.
+     *
+     * Null means none yet: a course is the dearest thing in a frame and one ship may not have them
+     * all, so only [FLIGHT_COURSES_PER_TICK] are asked for at a time and [AiShip.flightBearing] keeps
+     * the place. It has run off the end of the bearings when there is no such course at all.
+     */
+    private fun courseClearOf(ship: AiShip, threat: Vector2): List<Vector2>? {
+        val range = ship.position.dst(threat)
+        val away = MathUtils.atan2(ship.position.y - threat.y, ship.position.x - threat.x) * MathUtils.radDeg
+        var asked = 0
+        while (ship.flightBearing < FLIGHT_BEARINGS.size) {
+            val mark = Vector2(FLIGHT_CLEARANCE, 0f).rotateDeg(away + FLIGHT_BEARINGS[ship.flightBearing]).add(threat)
+            val refuge = worldMap.findNearestWater(mark.x, mark.y, FLIGHT_WATER_SEARCH_CELLS)
+            if (refuge != null && refuge.dst(threat) >= range + AI_SHIP_ARRIVE_THRESHOLD * 2) {
+                if (routeBudget <= 0 || asked >= FLIGHT_COURSES_PER_TICK) return null
+                asked++
+                val course = routeAvoiding(ship.position, refuge, threat, THREAT_AVOID_RADIUS)
+                var from = ship.position
+                val clear = !course.isNullOrEmpty() && course.none { next -> leadsPast(from, next, threat, range).also { from = next } }
+                if (clear) return course
+            }
+            ship.flightBearing++
+        }
+        return null
+    }
+
+    /** Whether the way from [from] to [to] comes a good deal nearer to [threat] than [range], which
+     *  is how near one is to begin with. */
+    private fun leadsPast(from: Vector2, to: Vector2, threat: Vector2, range: Float = from.dst(threat)): Boolean =
+        Intersector.distanceSegmentPoint(from, to, threat) < range * FLIGHT_NO_NEARER
 
     /**
      * A hull that could not move at all this tick.

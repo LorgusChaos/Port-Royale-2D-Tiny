@@ -444,10 +444,11 @@ order.
   duration on the map before anything can be watched.
 - **A pause before a lost ship is replaced.** A power losing a frigate and conjuring another the
   same instant is the one implausible thing left in the world's bookkeeping.
-- **AI steering, refined.** Good enough to play on and not yet right: a hull can still pin itself
-  against a headland and sit there (watched happening, 2026-10-23). The instrumentation for it is
-  in place - the session log reports how far a ship actually sailed against how far it got, which
-  separates a hull going in circles from one not being moved at all.
+- **AI steering, refined.** Mostly done: hulls no longer lie against a harbour's shore (2026-12-23), nor
+  against a coast with the player about (2026-12-24), and fifty hours of the world leave none stuck.
+  Left as it was: a ship chasing the player sails straight at them and gives up at the first headland.
+  The instrumentation stays - the session log reports how far a ship actually sailed against how far
+  it got, which separates a hull going in circles from one not being moved at all.
 - **Post-release:** Android/macOS builds (M8b), and alternative ammunition types.
 
 ## Credits

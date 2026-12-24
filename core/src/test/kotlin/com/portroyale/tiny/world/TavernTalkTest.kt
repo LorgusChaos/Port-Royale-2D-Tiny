@@ -270,7 +270,7 @@ class TavernTalkTest {
             swing(port.port.name, good, mood)
             val line = talk.ofTown(port.port.name) ?: continue
             assertTrue(good.displayName.lowercase() in line, "which good is it? $line")
-            assertTrue(line.length <= 78, "${line.length}: $line")
+            assertTrue(line.length <= 69, "${line.length} letters, and the market has room for 69: $line")
         }
     }
 

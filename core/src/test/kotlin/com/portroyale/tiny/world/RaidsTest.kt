@@ -10,6 +10,7 @@ import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.economy.Warehouse
 import com.portroyale.tiny.factions.Faction
+import com.portroyale.tiny.ships.ShipTypes
 import org.junit.jupiter.api.BeforeAll
 import java.io.File
 import kotlin.test.BeforeTest
@@ -313,6 +314,39 @@ class RaidsTest {
                 assertTrue(follower.pathIndex < ahead, "${follower.displayName} is not astern of the ship ahead")
                 ahead = follower.pathIndex
             }
+        }
+    }
+
+    /** Put back in line every tick, a follower that met a player too strong for it sailed on past them. */
+    @Test
+    fun `a follower running from the player is let out of the line, and takes her place again after`() {
+        GameRandom.withSeed(SEED) {
+            val raid = lane()
+            setOut(raid)
+            val leader = assertNotNull(raid.leader(world.aiShips))
+            val follower = raid.followers(world.aiShips).first { it.tier < 5 }
+            // Under way for as long as it takes her to have a place in the line.
+            var t = 0f
+            while ((leader.wake.size < 2 || follower.path != leader.wake) && t < 120f) {
+                world.routeBudget = 6
+                world.update(TICK, TICK)
+                t += TICK
+            }
+            assertEquals(leader.wake, follower.path, "never got into line at all")
+
+            player.loadState(0, ShipTypes.GALLEON, emptyMap())
+            world.shipPosition.set(follower.position).add(60f, 0f)
+            assertTrue(world.runsFromPlayer(follower))
+            repeat(10) {
+                world.routeBudget = 6
+                world.update(TICK, TICK)
+            }
+            assertTrue(follower.fleeCommitment > 0f, "found no way out at all")
+            assertEquals(follower.destination, follower.path.last(), "put back in line with the player alongside")
+
+            world.playerInPort = true
+            raids.update(TICK)
+            assertEquals(leader.wake, follower.path, "not back in line with the player gone")
         }
     }
 

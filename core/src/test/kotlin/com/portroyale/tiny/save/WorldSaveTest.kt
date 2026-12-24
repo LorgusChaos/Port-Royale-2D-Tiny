@@ -163,7 +163,8 @@ class WorldSaveTest {
         "threatCheckCooldown" to ship.threatCheckCooldown, "giveUpCooldown" to ship.giveUpCooldown,
         "isPursuing" to ship.isPursuing, "pursuingCaptain" to ship.pursuingCaptain?.name,
         "pursuitBlockedFor" to ship.pursuitBlockedFor, "hold" to ship.hold, "boundFor" to ship.boundFor,
-        "laden" to ship.laden
+        "laden" to ship.laden, "berthMark" to ship.berthMark, "berthedFor" to ship.berthedFor,
+        "flightBearing" to ship.flightBearing
     )
 
     /** The fields where two fleets differ, ship by ship - readable where a whole-list diff is not. */

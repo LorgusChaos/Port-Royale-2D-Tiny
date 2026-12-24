@@ -197,20 +197,20 @@ class TavernTalk(private val world: GameWorld) {
 private object Reasons {
     fun forDear(good: Good): String = when (good) {
         Good.SUGAR -> "the distillers are buying up all the sugar"
-        Good.RUM -> "the fleet is in and drinking the town dry of rum"
+        Good.RUM -> "the fleet is in and drinking all the rum"
         Good.TOBACCO -> "a convoy is loading tobacco for Europe"
         Good.COTTON -> "the weavers cannot get cotton enough"
-        Good.SPICES -> "there is fever about and a great call for spices"
+        Good.SPICES -> "there is fever about and a call for spices"
         Good.WOOD -> "they are building a fort and want wood"
         Good.COFFEE -> "a convoy is loading coffee for Europe"
         Good.CACAO -> "a convoy is loading cacao for Europe"
         Good.CLOTH -> "a new garrison has come and wants cloth"
-        Good.SILVER -> "the governor is gathering silver for the Crown"
+        Good.SILVER -> "the governor wants silver for the Crown"
     }
 
     fun forCheap(good: Good): String = when (good) {
         Good.SUGAR -> "the cane stands high and sugar is everywhere"
-        Good.RUM -> "the stills run day and night and rum is everywhere"
+        Good.RUM -> "the stills never stop and rum is everywhere"
         Good.TOBACCO, Good.COTTON, Good.SPICES, Good.COFFEE, Good.CACAO ->
             "it has been a great year for ${good.displayName.lowercase()}"
         Good.WOOD -> "the loggers have cut more wood than ever"
@@ -223,7 +223,7 @@ private object Reasons {
         Good.RUM -> "the stills stand cold and there is little rum"
         Good.TOBACCO, Good.COTTON, Good.SPICES, Good.COFFEE, Good.CACAO ->
             "it has been a poor year for ${good.displayName.lowercase()}"
-        Good.WOOD -> "there is fever in the camps and little wood is cut"
+        Good.WOOD -> "fever has the loggers and wood is short"
         Good.CLOTH -> "the merchant fleet is late with its cloth"
         Good.SILVER -> "the mule trains are late with the silver"
     }

@@ -157,6 +157,9 @@ class AiShipSaveEntry {
     var hold: String = ""
     var boundFor: String = ""
     var laden: Boolean = false
+    var berthMark: FloatArray = FloatArray(0)
+    var berthedFor: Float = 0f
+    var flightBearing: Int = 0
 }
 
 class RaidSaveEntry {
@@ -397,6 +400,9 @@ object WorldSave {
         maxDamage = ship.maxDamage
         goldReward = ship.worth
         laden = ship.laden
+        berthMark = point(ship.berthMark)
+        berthedFor = ship.berthedFor
+        flightBearing = ship.flightBearing
         tier = ship.tier
         maneuverability = ship.maneuverability
         position = point(ship.position)
@@ -498,6 +504,9 @@ object WorldSave {
         ship.hold = goodNamed(entry.hold)
         ship.boundFor = entry.boundFor
         ship.laden = entry.laden
+        pointOf(entry.berthMark)?.let { ship.berthMark.set(it) }
+        ship.berthedFor = entry.berthedFor
+        ship.flightBearing = entry.flightBearing
         return ship
     }
 
