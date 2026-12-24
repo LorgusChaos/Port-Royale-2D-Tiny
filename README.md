@@ -402,7 +402,9 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       Providence were real English footholds in Spain's own sea, which keeps the west interesting
       rather than merely populated *(this release)*
 - [ ] **M15** - economy balance pass, now with real thresholds to calibrate against (status
-      ceilings, captain hiring costs, the M14 reputation penalty) instead of placeholders
+      ceilings, captain hiring costs, the M14 reputation penalty) instead of placeholders. A must: a
+      big hold has to be worth having. Today a price is on the floor after 12 to 25 units sold, while
+      the player's holds run from 30 to 160 and a merchantman carries two and a half
 - [x] **M16a** - the chrome, taken out of M16 and done early: the HUD is painted art rather
       than panels drawn in code, and the market, shipyard and tavern have painted frames like the
       port hub's. It does not contradict M16 being last, because these are the pieces M10c cannot
@@ -422,31 +424,24 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       in three parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
       call at ports, the tavern has news. **M17b**: raids with a cause and a consequence, on towns
       and on the open sea, and a world that either runs as a whole or stands as a whole. **M17c**:
-      ships with names and tempers, and NPC fights that can be watched
+      ships with names and tempers, NPC fights that take time and can be watched and joined, finds only
+      where a ship really went down (no more random points), and a pause before a lost ship is replaced
 - [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
-      load must equal pressing pause and releasing it; what becomes of a sunk trader's cargo; possibly
-      fresh prices over the whole map; possibly raiders who empty the player's own warehouse in a
-      plundered town; which pirates answer the call to a raid
+      load must equal pressing pause and releasing it; other prizes for a trader the player sinks, in
+      goods as well as gold; possibly treasure maps in rare bottles, in place of the random sea events;
+      possibly a warrant for a famous pirate, and a trader who stays to fight beside the player;
+      possibly fresh prices over the whole map; possibly raiders who empty the player's own warehouse in
+      a plundered town; which pirates answer the call to a raid
 
 ### Agreed, not yet scheduled
 
 Decided in discussion and parked here so it does not live only in a conversation. Not a priority
 order.
 
-- **Sea events, reworked.** The thirty one-time encounters are thin and rough, and are meant to
-  carry a real share of "the world is doing something" - a direction confirmed, with the shape of
-  it still open.
-- **A fight between two other ships, seen from the deck.** Close enough to watch two hulls at it,
-  one of them breaking off damaged - and, later, perhaps a hand in it. Not a notification system:
-  the player has no business being told about every sinking in the Caribbean. Note the real cost
-  first - NPC against NPC is currently resolved in an instant, so this means giving those fights
-  duration on the map before anything can be watched.
-- **A pause before a lost ship is replaced.** A power losing a frigate and conjuring another the
-  same instant is the one implausible thing left in the world's bookkeeping.
 - **AI steering, refined.** Mostly done: hulls no longer lie against a harbour's shore (2026-12-23), nor
   against a coast with the player about (2026-12-24), and fifty hours of the world leave none stuck.
-  Left as it was: a ship chasing the player sails straight at them and gives up at the first headland.
+  Left for M17c: a ship chasing the player sails straight at them and gives up at the first headland.
   The instrumentation stays - the session log reports how far a ship actually sailed against how far
   it got, which separates a hull going in circles from one not being moved at all.
 - **Post-release:** Android/macOS builds (M8b), and alternative ammunition types.
