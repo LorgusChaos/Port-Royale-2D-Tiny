@@ -1,6 +1,5 @@
 package com.portroyale.tiny.ui
 
-import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.g2d.TextureRegion
 import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.Stage
@@ -11,6 +10,7 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
 import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
 import com.badlogic.gdx.utils.Align
+import com.portroyale.tiny.world.ToastIcon
 
 private const val TOAST_WIDTH = 560f
 private const val ICON_SIZE = 72f
@@ -41,7 +41,10 @@ class EventToastUI {
     private val secondaryButton = TextButton("", skin)
 
     /** What one toast shows; the button labels are used by a choice only. */
-    private class Content(val message: String, val icon: Texture, val primaryLabel: String = "", val secondaryLabel: String = "")
+    private class Content(val message: String, val icon: ToastIcon, val primaryLabel: String = "", val secondaryLabel: String = "")
+
+    /** A message still to be read, as a save keeps it. */
+    class Unread(val message: String, val icon: ToastIcon, val isQuestion: Boolean)
 
     /** Everything waiting to be shown, the head on screen - a new message no longer replaces an
      *  open one (REVIEW.md, finding 20). */
@@ -51,6 +54,9 @@ class EventToastUI {
      *  long as this holds, so an event can't sneak in extra unread time while sailing continues
      *  underneath it. */
     val isShowing: Boolean get() = queue.isShowing
+
+    /** Everything the player has not dealt with yet, in order. */
+    val unread: List<Unread> get() = queue.unread.map { Unread(it.payload.message, it.payload.icon, it is ToastChoice) }
 
     init {
         label.setWrap(true)
@@ -101,8 +107,8 @@ class EventToastUI {
 
     /** Plain one-button notification - unchanged behavior for every existing caller (sea events,
      *  combat results, loan-overdue, the warehouse tip). */
-    fun show(message: String, iconTexture: Texture) {
-        queue.add(ToastNotice(Content(message, iconTexture)))
+    fun show(message: String, icon: ToastIcon) {
+        queue.add(ToastNotice(Content(message, icon)))
         showHead()
     }
 
@@ -110,13 +116,13 @@ class EventToastUI {
      *  each close the toast and fire their own callback - no "X", one of the two must be picked. */
     fun showChoice(
         message: String,
-        iconTexture: Texture,
+        icon: ToastIcon,
         primaryLabel: String,
         onPrimary: () -> Unit,
         secondaryLabel: String,
         onSecondary: () -> Unit
     ) {
-        queue.add(ToastChoice(Content(message, iconTexture, primaryLabel, secondaryLabel), onPrimary, onSecondary))
+        queue.add(ToastChoice(Content(message, icon, primaryLabel, secondaryLabel), onPrimary, onSecondary))
         showHead()
     }
 
@@ -135,7 +141,7 @@ class EventToastUI {
         }
         val content = head.payload
         label.setText(content.message)
-        icon.drawable = TextureRegionDrawable(TextureRegion(content.icon))
+        icon.drawable = TextureRegionDrawable(TextureRegion(IconFactory.iconFor(content.icon)))
         icon.isVisible = true
         box.isVisible = true
         val isChoice = head is ToastChoice

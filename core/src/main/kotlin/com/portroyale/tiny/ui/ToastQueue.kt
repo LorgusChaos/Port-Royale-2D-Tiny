@@ -29,6 +29,9 @@ class ToastQueue<P> {
 
     val isShowing: Boolean get() = waiting.isNotEmpty()
 
+    /** Everything still to be read, the one on screen first - what a save has to keep. */
+    val unread: List<ToastEntry<P>> get() = waiting.toList()
+
     /** Queues [entry]; answers whether it went straight on screen. */
     fun add(entry: ToastEntry<P>): Boolean {
         waiting.addLast(entry)

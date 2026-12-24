@@ -58,6 +58,12 @@ class Captain(
 ) {
     val isIdle: Boolean get() = shipId == null
 
+    /** Whether this captain's ship lies in port and out of sight: waiting out trouble there, or
+     *  doing business at one end of the route, in which case the leg it is about to sail is
+     *  already on the clock and simply has not begun. The slack is for the clock's rounding. */
+    fun isInPort(currentGameMinutes: Float): Boolean =
+        !isIdle && (sheltering || currentGameMinutes < arrivesAtGameMinutes - legDurationGameMinutes - 0.05f)
+
     /** How far through the current leg (or shelter trip - see [sheltering]) this captain is,
      *  0..1 - purely for placing their ship icon on the map, not used by the simulation itself. */
     fun legProgress(currentGameMinutes: Float): Float {

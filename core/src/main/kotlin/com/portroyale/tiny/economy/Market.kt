@@ -9,6 +9,14 @@ package com.portroyale.tiny.economy
  * top of this baseline rather than replacing it.
  */
 object Market {
+    private val LARGE_TOWNS = setOf(
+        "Havana", "Cartagena", "Veracruz", "Port Royal", "Bridgetown", "Cap-Francais", "Saint-Pierre", "Willemstad"
+    )
+    private val SMALL_TOWNS = setOf(
+        "Nassau", "Belize Town", "Roatan", "Bluefields", "Providencia", "Oranjestad", "Tucacas",
+        "Trujillo", "Les Cayes", "Grenada"
+    )
+
     private val multipliers: Map<String, Map<Good, Float>> = mapOf(
         "Havana" to mapOf(
             Good.TOBACCO to 0.6f, Good.WOOD to 0.7f, Good.COFFEE to 0.7f,
@@ -152,4 +160,26 @@ object Market {
     )
 
     fun historicalMultiplier(portName: String, good: Good): Float = multipliers[portName]?.get(good) ?: 1f
+
+    fun townSize(portName: String): TownSize = when (portName) {
+        in LARGE_TOWNS -> TownSize.LARGE
+        in SMALL_TOWNS -> TownSize.SMALL
+        else -> TownSize.MEDIUM
+    }
+
+    /** The good this port is dearest in by nature, whatever today's trade has done to it - what
+     *  is known of a town too far off to have news from. Between equals, the more valuable. */
+    fun dearestByNature(portName: String): Good =
+        Good.entries.maxWith(compareBy<Good>({ historicalMultiplier(portName, it) }, { it.basePrice }))
+
+    /** The good this port is cheapest in by nature - see [dearestByNature]. */
+    fun cheapestByNature(portName: String): Good =
+        Good.entries.minWith(compareBy<Good>({ historicalMultiplier(portName, it) }, { -it.basePrice }))
 }
+
+/**
+ * How big a town's stores are, and so how much trade it takes to move a price there: a full hold
+ * that would sink a small harbour's price to the floor hardly shows in Havana. A rough grouping by
+ * eye, not a census - one line to change per town.
+ */
+enum class TownSize(val scale: Float) { SMALL(0.7f), MEDIUM(1f), LARGE(1.5f) }

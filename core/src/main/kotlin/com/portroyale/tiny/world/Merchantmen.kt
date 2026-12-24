@@ -1,0 +1,226 @@
+package com.portroyale.tiny.world
+
+import com.badlogic.gdx.math.MathUtils
+import com.badlogic.gdx.math.Vector2
+import com.portroyale.tiny.diagnostics.GameRandom
+import com.portroyale.tiny.economy.Good
+import com.portroyale.tiny.economy.Market
+import com.portroyale.tiny.economy.MarketState
+
+/** How near a trader has to come to a port's approach to have made it. Wider than a turning circle,
+ *  so that a hull that fetched up beside the mark does not go round again for the last few units. */
+private const val HARBOUR_REACH = 60f
+/** How many of the best ventures open to a trader it draws one from. Always the very best, and
+ *  the whole fleet would fall on the same town at once and make its price jump. */
+private const val VENTURES_WEIGHED = 4
+/** How much longer than the straight line a passage usually is. */
+private const val PASSAGE_DETOUR = 1.25f
+/** A usual stay in port, for reckoning what a voyage takes. */
+private const val USUAL_STAY_SECONDS = (PortStay.MIN_SECONDS + PortStay.MAX_SECONDS) / 2f
+/** How long a ship waits for clear water off a busy harbour before it comes out regardless. */
+private const val HARBOUR_MOUTH_PATIENCE = 10f
+/** The wait before asking again for a course that was refused. */
+private const val COURSE_RETRY_SECONDS = 0.5f
+/** How many lost cargoes are remembered, for the taverns to talk about. */
+private const val LOST_CARGOES_KEPT = 8
+
+/** A ship lying in port, and how much longer. Below zero it is ready and waiting for clear water. */
+class ShipInPort(val ship: AiShip, val port: ResolvedPort, var secondsLeft: Float)
+
+/** A cargo that went down on its way to [port], by name. */
+class LostCargo(val good: Good, val port: String, val atGameMinutes: Float)
+
+/**
+ * The trade of the world: every merchantman carries one good from a port where it is cheap to one
+ * where it is dear, and both bargains move the prices there.
+ *
+ * There is one trader to a port, and that port is its home: it looks for business near it first.
+ *
+ * A trader that makes port goes *in*: it leaves the sea altogether, and comes out some seconds
+ * later with something else aboard. A ship in port is on [inPort] and not among the ships at sea,
+ * so nothing that looks over the sea - a pirate, a lookout, the crowding of hulls, the picture -
+ * has to be told to leave it alone. A trader chased into any harbour goes in just the same, and
+ * comes out with the cargo it had, still for the port it had it for.
+ */
+class Merchantmen(private val world: GameWorld, private val events: WorldEvents) {
+
+    val inPort = mutableListOf<ShipInPort>()
+
+    /** The latest cargoes to go down, oldest first. */
+    val lostCargoes = mutableListOf<LostCargo>()
+
+    /** Traders that made port this tick. They go in once every ship has had its turn: taking one
+     *  off the list of ships in the middle of walking it would skip the next. */
+    private val arrivals = mutableListOf<Pair<AiShip, ResolvedPort>>()
+
+    private class Venture(val to: ResolvedPort, val good: Good, val worth: Float)
+
+    private fun portNamed(name: String): ResolvedPort? = world.ports.firstOrNull { it.port.name == name }
+
+    /** A new trader for [home], lying off it. */
+    fun fitOut(home: ResolvedPort): AiShip =
+        AiShipFactory.trade(home.port.faction, home.approachPoint.cpy()).also { it.anchor = home.approachPoint.cpy() }
+
+    /** Whoever takes a lost trader's place fits out in the same home port, and comes out of it
+     *  like any other ship. */
+    fun replace(lost: AiShip) {
+        val homes = world.ports.filter { it.port.faction == lost.faction }
+        val home = homes.minByOrNull { it.approachPoint.dst(lost.anchor) } ?: return
+        inPort.add(ShipInPort(fitOut(home), home, PortStay.roll()))
+    }
+
+    /** A home port for every trader and a trader for every port: what a save from before that was
+     *  so is short of is added, in port, to come out over the next while. */
+    fun fillRoster() {
+        val traders = world.aiShips.filter { it.role == AiShipRole.TRADE } + inPort.map { it.ship }
+        val homes = traders.mapNotNull { ship -> world.ports.minByOrNull { it.approachPoint.dst(ship.anchor) } }
+        for (port in world.ports) {
+            if (homes.none { it === port }) inPort.add(ShipInPort(fitOut(port), port, PortStay.roll()))
+        }
+    }
+
+    /** Remembers what a sunk trader had aboard. What the player sinks is no news to the player. */
+    fun lost(ship: AiShip, victor: String) {
+        val good = ship.hold ?: return
+        if (victor == GameWorld.PLAYER_AS_VICTOR || ship.boundFor.isEmpty()) return
+        lostCargoes.add(LostCargo(good, ship.boundFor, GameClock.totalGameMinutes))
+        while (lostCargoes.size > LOST_CARGOES_KEPT) lostCargoes.removeAt(0)
+    }
+
+    /** A trader that has run out of course: it has made port, or needs a course to where it is
+     *  bound, or - new to the sea, or out of a save that did not know - a voyage to begin with. */
+    fun retarget(ship: AiShip) {
+        val bound = portNamed(ship.boundFor)
+        val made = harbourMade(ship, bound)
+        when {
+            made != null -> if (arrivals.none { it.first === ship }) arrivals.add(ship to made)
+            bound != null -> layCourse(ship, bound)
+            else -> {
+                val near = world.ports.minByOrNull { it.approachPoint.dst(ship.position) } ?: return
+                setOut(ship, near)
+            }
+        }
+    }
+
+    /** The port [ship] has fetched up in: the one it is bound for, or any it ran to from a pirate. */
+    private fun harbourMade(ship: AiShip, bound: ResolvedPort?): ResolvedPort? {
+        if (bound == null) return null
+        if (bound.approachPoint.dst(ship.position) <= HARBOUR_REACH) return bound
+        if (ship.fleeingFrom == null && ship.avoidedThreat == null) return null
+        return world.ports.firstOrNull { it.approachPoint.dst(ship.position) <= AI_SHIP_ARRIVE_THRESHOLD * 2 }
+    }
+
+    /** Takes this tick's arrivals into port. */
+    fun berthArrivals() {
+        for ((ship, port) in arrivals) berth(ship, port)
+        arrivals.clear()
+    }
+
+    private fun berth(ship: AiShip, port: ResolvedPort) {
+        if (!world.aiShips.remove(ship)) return
+        world.forget(ship)
+        ship.fleeingFrom = null
+        ship.fleeCommitment = 0f
+        ship.avoidedThreat = null
+        ship.path = emptyList()
+        ship.pathIndex = 0
+        ship.destination = null
+        events.shipEnteredPort(ship, port)
+        if (ship.boundFor == port.port.name) {
+            ship.hold?.let { good ->
+                MarketState.onTraderLands(port.port.name, good)
+                events.cargoLanded(port, good)
+            }
+            ship.hold = null
+            ship.boundFor = ""
+        }
+        inPort.add(ShipInPort(ship, port, PortStay.roll()))
+    }
+
+    /** One tick for the ships in port: those that have done their business put to sea, one at a
+     *  time through the harbour mouth. */
+    fun update(delta: Float) {
+        val each = inPort.iterator()
+        while (each.hasNext()) {
+            val berth = each.next()
+            val ship = berth.ship
+            berth.secondsLeft -= delta
+            ship.position.set(berth.port.approachPoint)
+            world.repairInHomeWaters(ship, delta)
+            if (berth.secondsLeft > 0f) continue
+            val busy = world.aiShips.any { it.position.dst(ship.position) < WorldScale.HULL_CLEARANCE }
+            if (busy && berth.secondsLeft > -HARBOUR_MOUTH_PATIENCE) continue
+            if (ship.retargetCooldown > 0f) {
+                ship.retargetCooldown -= delta
+                continue
+            }
+            val underWay = portNamed(ship.boundFor)?.let { layCourse(ship, it) } ?: setOut(ship, berth.port)
+            if (!underWay) {
+                // Refused on the merits, not for want of allowance: ask again, but not every tick.
+                if (world.routeBudget > 0) ship.retargetCooldown = COURSE_RETRY_SECONDS
+                continue
+            }
+            each.remove()
+            ship.odometerMark.set(ship.position)
+            ship.berthMark.set(ship.position)
+            ship.berthedFor = 0f
+            ship.retargetCooldown = 0f
+            world.aiShips.add(ship)
+            events.shipLeftPort(ship)
+        }
+    }
+
+    /** Begins a new voyage from [from]: a venture chosen, its cargo bought, the course laid. The
+     *  buying comes last, so that a course refused leaves nothing half done. */
+    private fun setOut(ship: AiShip, from: ResolvedPort): Boolean {
+        if (world.routeBudget <= 0) return false
+        val venture = pickVenture(ship, from)
+        val to = venture?.to ?: world.weightedPort(ship) ?: return false
+        if (!layCourse(ship, to)) return false
+        ship.boundFor = to.port.name
+        ship.hold = venture?.good
+        venture?.let { MarketState.onTraderLoads(from.port.name, it.good) }
+        return true
+    }
+
+    private fun layCourse(ship: AiShip, to: ResolvedPort): Boolean {
+        val route = world.routeTo(ship.position, to.approachPoint)
+        if (route.isNullOrEmpty()) return false
+        ship.path = route
+        ship.pathIndex = 0
+        ship.destination = to.approachPoint.cpy()
+        ship.routeRelays++
+        // A ship comes out of port with her bow already the way she is going.
+        val ahead = route.firstOrNull { it.dst(ship.position) > AI_SHIP_ARRIVE_THRESHOLD } ?: to.approachPoint
+        if (inPort.any { it.ship === ship }) {
+            ship.headingDeg = MathUtils.atan2(ahead.y - ship.position.y, ahead.x - ship.position.x) * MathUtils.radDeg
+        }
+        return true
+    }
+
+    /**
+     * What to carry, and where: one of the few best ventures open to this ship, drawn by worth.
+     *
+     * Worth is the margin on a lot for the time the voyage takes, less for ports far from home and
+     * more for a big town, which draws trade for its own sake. Mostly under the ship's own flag;
+     * now and then anywhere at all, by the same chance that takes a warship into foreign waters.
+     */
+    private fun pickVenture(ship: AiShip, from: ResolvedPort): Venture? {
+        val own = ship.faction?.takeIf { GameRandom.nextFloat() >= FOREIGN_PORT_CHANCE }
+            ?.let { flag -> world.ports.filter { it.port.faction == flag } }
+            ?.takeIf { it.size > 1 }
+        val ventures = ArrayList<Venture>()
+        for (to in own ?: world.ports) {
+            if (to === from) continue
+            val passage = to.approachPoint.dst(from.approachPoint) * PASSAGE_DETOUR / ship.speed + USUAL_STAY_SECONDS
+            val fromHome = 1f + to.approachPoint.dst(ship.anchor) / HOME_WATERS_SCALE
+            val draw = Market.townSize(to.port.name).scale / (passage * fromHome * fromHome)
+            for (good in Good.entries) {
+                val margin = MarketState.lotSellPrice(to.port.name, good) - MarketState.lotBuyPrice(from.port.name, good)
+                if (margin > 0f) ventures.add(Venture(to, good, margin * draw))
+            }
+        }
+        if (ventures.isEmpty()) return null
+        return GameRandom.pickWeighted(ventures.sortedByDescending { it.worth }.take(VENTURES_WEIGHED)) { it.worth }
+    }
+}

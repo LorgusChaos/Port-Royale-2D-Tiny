@@ -1,30 +1,93 @@
 package com.portroyale.tiny.economy
 
+import com.badlogic.gdx.math.MathUtils
+import com.portroyale.tiny.diagnostics.GameRandom
+import com.portroyale.tiny.world.Ports
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.sqrt
+
+/** How far one unit bought or sold moves a middling town's store, on its scale from -1 (empty) to
+ *  1 (full): seventeen units take it from half full to either end. */
 private const val TRADE_IMPACT = 0.06f
-private const val DRIFT_PER_SECOND = 1f / 600f // a fully depleted good drifts back to neutral in ~10 min
+/** The same for everything a merchantman of the world lands or loads in one call. */
+private const val TRADER_LOT = 0.15f
+/** How fast a store goes back to where the town's own making and using keeps it. The distance left
+ *  shrinks by half every five minutes. */
+private const val SETTLE_SECONDS = 432f
 private const val STOCK_SENSITIVITY = 0.3f
 private const val NOTABLE_THRESHOLD = 0.15f
 private const val BUY_SPREAD = 1.1f
 private const val SELL_SPREAD = 0.9f
-private const val MAX_NOTABLE_GOODS = 4
+/** How far a town's nature, left alone, takes a store from half full: a good the table prices at
+ *  1.4 rests about a third of the way to empty on an ordinary day. */
+private const val TOWN_PULL = 0.9f
+/** How widely making and using swing about the ordinary: the spread of [Store.mood]. */
+private const val DEMAND_SWING = 0.9f
+/** How long a swing lasts: about an hour, up or down. */
+private const val DEMAND_MEMORY_SECONDS = 3600f
+private const val DEMAND_STEP_SECONDS = 10f
 
 /**
  * The "current conditions" half of pricing, layered on top of [Market]'s fixed historical bias
- * rather than replacing it: each port/good pair has a stock level in [-1, 1] (0 = neutral) that
- * the player's own buying/selling nudges, and that drifts back toward neutral over time. That
- * drift stands in for the "background economy" (other traders, production, consumption) without
- * actually simulating any of it - a deliberately light illusion of a living market rather than a
- * full simulation, so trading still feels responsive without a pile of interacting parameters.
+ * rather than replacing it.
+ *
+ * Every town has a store of every good, with a floor and a lid: -1 is empty and the price 30%
+ * above what is usual there, 1 is full and 30% below. Three things move it. The town itself makes
+ * what the table says it is cheap in and uses up what it is dear in, and how much of either comes
+ * and goes from one hour to the next ([Store.mood]). Merchantmen of the world land one good and
+ * load another. And the player and their captains buy and sell. A good the town is known for
+ * neither way moves by trade alone.
+ *
+ * It is one number per town and good, not a simulation of who makes what: making less what is used
+ * up in proportion to what is there comes to exactly this - a store drawn towards a level the town
+ * sets, the faster the further off it is.
  */
 object MarketState {
 
-    private val stock = mutableMapOf<String, MutableMap<Good, Float>>()
+    private class Store(port: String) {
+        val stock = FloatArray(Good.entries.size)
+        /** How far today's making and using is from the ordinary for each good: 0 is an ordinary
+         *  day, one [DEMAND_SWING] up is two and a half times as lively. */
+        val mood = FloatArray(Good.entries.size)
+        /** Above 0 for what the town makes, below for what it needs, 0 for everything else. */
+        val nature = FloatArray(Good.entries.size) { 1f - Market.historicalMultiplier(port, Good.entries[it]) }
+        /** Where the store is drawn to on such a day. */
+        val rest = FloatArray(Good.entries.size)
+        val impact = 1f / Market.townSize(port).scale
 
-    private fun stockAt(port: String, good: Good): Float = stock[port]?.get(good) ?: 0f
+        init {
+            Good.entries.indices.forEach(::settleRest)
+        }
 
-    private fun setStock(port: String, good: Good, value: Float) {
-        stock.getOrPut(port) { mutableMapOf() }[good] = value.coerceIn(-1f, 1f)
+        fun settleRest(good: Int) {
+            rest[good] = if (nature[good] == 0f) 0f
+            else TOWN_PULL * nature[good] * exp(mood[good] - DEMAND_SWING * DEMAND_SWING / 2f)
+        }
+
+        fun set(good: Int, value: Float) {
+            stock[good] = value.coerceIn(-1f, 1f)
+        }
     }
+
+    private val stores = LinkedHashMap<String, Store>()
+    private var demandClock = 0f
+
+    /** What each town shows a ship out at sea - see [MarketSigns]. */
+    val signs = MarketSigns()
+
+    private fun store(port: String): Store = stores.getOrPut(port) { Store(port) }
+
+    private fun stockAt(port: String, good: Good): Float = stores[port]?.stock?.get(good.ordinal) ?: 0f
+
+    private fun move(port: String, good: Good, by: Float) {
+        val store = store(port)
+        store.set(good.ordinal, store.stock[good.ordinal] + by * store.impact)
+    }
+
+    /** How full this town's store of [good] is: 0 empty, 1 full, a half on an ordinary day in a
+     *  town with no leaning either way. */
+    fun fill(port: String, good: Good): Float = (1f + stockAt(port, good)) / 2f
 
     /** > 1 when the port is short on this good (buying up stock pushes it here); < 1 when
      *  flooded with it. */
@@ -54,60 +117,141 @@ object MarketState {
      *  the whole hold clears at it. See FleetSimulation.attemptSell/attemptBuy. */
     fun projectedSellPrices(port: String, good: Good, units: Int): List<Int> {
         var stock = stockAt(port, good)
+        val step = TRADE_IMPACT / Market.townSize(port).scale
         return List(units) {
             val price = priceFor(good, combinedFor(port, good, stock), SELL_SPREAD)
-            stock = (stock + TRADE_IMPACT).coerceIn(-1f, 1f)
+            stock = (stock + step).coerceIn(-1f, 1f)
             price
         }
     }
 
     /** Buying a good depletes the port's stock of it (price rises); selling floods it (price
-     *  falls) - the only two things that move stock other than the passive drift in [update]. */
-    fun onBuy(port: String, good: Good) = setStock(port, good, stockAt(port, good) - TRADE_IMPACT)
-    fun onSell(port: String, good: Good) = setStock(port, good, stockAt(port, good) + TRADE_IMPACT)
+     *  falls) - by less in a big town than in a small one (see [TownSize]). */
+    fun onBuy(port: String, good: Good) = move(port, good, -TRADE_IMPACT)
+    fun onSell(port: String, good: Good) = move(port, good, TRADE_IMPACT)
+
+    /** What a merchantman of the world pays, or is paid, for a unit of its lot here: the price
+     *  half way through the bargain, since the bargain itself moves it. */
+    fun lotBuyPrice(port: String, good: Good): Float = lotPrice(port, good, -TRADER_LOT / 2f, BUY_SPREAD)
+    fun lotSellPrice(port: String, good: Good): Float = lotPrice(port, good, TRADER_LOT / 2f, SELL_SPREAD)
+
+    private fun lotPrice(port: String, good: Good, halfLot: Float, spread: Float): Float {
+        val stock = (stockAt(port, good) + halfLot / Market.townSize(port).scale).coerceIn(-1f, 1f)
+        return good.basePrice * combinedFor(port, good, stock) * spread
+    }
+
+    /** A merchantman of the world loads its lot here, or lands it. */
+    fun onTraderLoads(port: String, good: Good) = move(port, good, -TRADER_LOT)
+    fun onTraderLands(port: String, good: Good) = move(port, good, TRADER_LOT)
 
     fun update(delta: Float) {
-        val step = DRIFT_PER_SECOND * delta
-        for (goods in stock.values) {
-            for (good in goods.keys.toList()) {
-                val v = goods.getValue(good)
-                goods[good] = when {
-                    v > step -> v - step
-                    v < -step -> v + step
-                    else -> 0f
-                }
+        everyTown()
+        demandClock += delta
+        while (demandClock >= DEMAND_STEP_SECONDS) {
+            demandClock -= DEMAND_STEP_SECONDS
+            stepDemand()
+        }
+        val left = exp(-delta / SETTLE_SECONDS)
+        for (store in stores.values) {
+            for (good in store.stock.indices) {
+                val rest = store.rest[good]
+                store.set(good, rest + (store.stock[good] - rest) * left)
+            }
+        }
+        signs.update(stores.keys)
+    }
+
+    private fun everyTown() {
+        if (stores.size < Ports.ALL.size) Ports.ALL.forEach { store(it.name) }
+    }
+
+    /** One small step of every town's making and using: mostly where it was, a little nearer the
+     *  ordinary, and a nudge either way. */
+    private fun stepDemand() {
+        val kept = exp(-DEMAND_STEP_SECONDS / DEMAND_MEMORY_SECONDS)
+        val nudge = DEMAND_SWING * sqrt(1f - kept * kept)
+        for (store in stores.values) {
+            for (good in store.mood.indices) {
+                if (store.nature[good] == 0f) continue
+                store.mood[good] = store.mood[good] * kept + nudge * bellCurve()
+                store.settleRest(good)
             }
         }
     }
 
+    /** A draw from the normal distribution, out of the game's one source of chance. */
+    private fun bellCurve(): Float =
+        sqrt(-2f * ln(1f - GameRandom.nextFloat())) * MathUtils.cos(MathUtils.PI2 * GameRandom.nextFloat())
+
+    /** Markets that have been going since long before the player came: every town somewhere in its
+     *  own ups and downs, its stores where those have brought them. For a new game. */
+    fun openForTrade() {
+        reset()
+        everyTown()
+        for (store in stores.values) {
+            for (good in store.mood.indices) {
+                if (store.nature[good] == 0f) continue
+                store.mood[good] = DEMAND_SWING * bellCurve()
+                store.settleRest(good)
+                store.set(good, store.rest[good])
+            }
+        }
+        signs.update(stores.keys)
+    }
+
     /** Whether a good is notably cheap (true), notably expensive (false), or neither (null) at
-     *  this port right now - the single-good version of [notableGoods], without its display
-     *  cap, for screens (e.g. the market) that list every good and don't need decluttering. */
+     *  this port right now. */
     fun notability(port: String, good: Good): Boolean? = when {
         combinedMultiplier(port, good) <= 1f - NOTABLE_THRESHOLD -> true
         combinedMultiplier(port, good) >= 1f + NOTABLE_THRESHOLD -> false
         else -> null
     }
 
-    /** Goods notably cheap (true = surplus) or notably expensive (false = shortage) at this
-     *  port right now, capped so the map doesn't get cluttered with every good at once. */
-    fun notableGoods(port: String): List<Pair<Good, Boolean>> =
-        Good.entries.mapNotNull { good -> notability(port, good)?.let { good to it } }.take(MAX_NOTABLE_GOODS)
-
     fun reset() {
-        stock.clear()
+        stores.clear()
+        demandClock = 0f
+        signs.clear()
     }
 
-    fun snapshot(): Map<String, Float> =
-        stock.flatMap { (port, goods) -> goods.map { (good, v) -> "$port|${good.name}" to v } }.toMap()
+    /** "port|GOOD" to how far its store is from half full; a store that is exactly that is left out. */
+    fun snapshot(): Map<String, Float> = snapshotOf { it.stock }
 
-    fun restore(data: Map<String, Float>) {
-        stock.clear()
-        for ((key, value) in data) {
-            val parts = key.split("|")
-            if (parts.size != 2) continue
-            val good = Good.entries.find { it.name == parts[1] } ?: continue
-            setStock(parts[0], good, value)
+    /** "port|GOOD" to how far today's making or using of it is from the ordinary. */
+    fun demandSnapshot(): Map<String, Float> = snapshotOf { it.mood }
+
+    private fun snapshotOf(values: (Store) -> FloatArray): Map<String, Float> = buildMap {
+        for ((port, store) in stores) {
+            values(store).forEachIndexed { good, value ->
+                if (value != 0f) put("$port|${Good.entries[good].name}", value)
+            }
         }
+    }
+
+    /**
+     * Puts back what [snapshot] and [demandSnapshot] took.
+     *
+     * No [demand] at all means a save from before towns made and used goods of their own. In it a
+     * store at 0 was a store left alone, so that is what it becomes here: each town is given an
+     * ordinary spread of ups and downs, and the save's own numbers count as what trade had done on
+     * top of that.
+     */
+    fun restore(stock: Map<String, Float>, demand: Map<String, Float> = emptyMap()) {
+        reset()
+        if (demand.isEmpty()) openForTrade() else everyTown()
+        for ((port, good, value) in demand.entries.mapNotNull(::entryOf)) {
+            store(port).mood[good.ordinal] = value
+            store(port).settleRest(good.ordinal)
+        }
+        for ((port, good, value) in stock.entries.mapNotNull(::entryOf)) {
+            store(port).set(good.ordinal, if (demand.isEmpty()) stockAt(port, good) + value else value)
+        }
+        signs.update(stores.keys)
+    }
+
+    private fun entryOf(entry: Map.Entry<String, Float>): Triple<String, Good, Float>? {
+        val parts = entry.key.split("|")
+        if (parts.size != 2 || !entry.value.isFinite()) return null
+        val good = Good.entries.find { it.name == parts[1] } ?: return null
+        return Triple(parts[0], good, entry.value)
     }
 }

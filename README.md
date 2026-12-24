@@ -420,13 +420,14 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
 
 - [ ] **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day),
       in three parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
-      call at ports, the tavern has news. **M17b**: events with a cause, raids that hit a town's
-      stores, and a world that either runs as a whole or stands as a whole. **M17c**: ships with names
-      and tempers, and NPC fights that can be watched
+      call at ports, the tavern has news. **M17b**: raids with a cause and a consequence, on towns
+      and on the open sea, and a world that either runs as a whole or stands as a whole. **M17c**:
+      ships with names and tempers, and NPC fights that can be watched
 - [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
       load must equal pressing pause and releasing it; what becomes of a sunk trader's cargo; possibly
-      fresh prices over the whole map
+      fresh prices over the whole map; possibly raiders who empty the player's own warehouse in a
+      plundered town
 
 ### Agreed, not yet scheduled
 

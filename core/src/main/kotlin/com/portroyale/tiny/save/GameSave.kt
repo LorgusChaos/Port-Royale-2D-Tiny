@@ -48,6 +48,10 @@ class GameSaveData {
      *  saves written before M14, which simply resume from a clean zero. */
     var reputationRemainder: MutableMap<String, Float> = mutableMapOf()
     var marketState: MutableMap<String, Float> = mutableMapOf()
+    /** Today's making and using in every town, and what the towns' signs showed - see MarketState
+     *  and MarketSigns. Both empty in a save from before towns had goods of their own. */
+    var marketDemand: MutableMap<String, Float> = mutableMapOf()
+    var marketSigns: MutableMap<String, String> = mutableMapOf()
     var savedAt: Long = 0L
     var gameClockMinutes: Float = 0f
     /** port name -> level */
@@ -72,6 +76,29 @@ class GameSaveData {
     /** The whole sea around the player - see WorldSave. Absent (null) in a save written before
      *  the world was saved, which then loads around a fresh world. */
     var world: WorldSaveData? = null
+    /** What was on the player's screen. Absent (null) in a save from before it was kept, which
+     *  loads at sea, at 1x, with nothing to read. */
+    var screen: ScreenSaveEntry? = null
+}
+
+/** The part of the moment that is not the world: where the player was, how fast time was going and
+ *  what they had not read yet. A load is to feel like letting go of the pause button. */
+class ScreenSaveEntry {
+    /** The port the ship lies in, "" at sea. */
+    var port: String = ""
+    /** Which of its screens was open; "" with the ship still moored but the port closed. */
+    var portScreen: String = ""
+    var speedStep: Int = 0
+    var paused: Boolean = false
+    var messages: MutableList<MessageSaveEntry> = mutableListOf()
+}
+
+/** A message still to be read. [icon] is ToastIcon's own name for its picture; [encounterShip] is
+ *  the ship a "Fight / Sail On" question is about, by id, -1 for anything that asks nothing. */
+class MessageSaveEntry {
+    var text: String = ""
+    var icon: String = ""
+    var encounterShip: Int = -1
 }
 
 /** Plain no-arg-constructor POJO for one Captain - see GameSaveData.captains. A nested list of
@@ -157,10 +184,12 @@ object SaveManager {
         player: Player,
         shipPosition: Vector2,
         passengerPort: String? = null,
-        world: WorldSaveData? = null
+        world: WorldSaveData? = null,
+        screen: ScreenSaveEntry? = null
     ) {
         val data = snapshot(captainName, player, shipPosition, passengerPort)
         data.world = world
+        data.screen = screen
         writeSaveFile(dir().child("$name.json").file(), toJson(data))
     }
 
@@ -184,6 +213,8 @@ object SaveManager {
         data.reputationRemainder =
             player.reputationRemainder.entries.associate { it.key.name to it.value }.toMutableMap()
         data.marketState = MarketState.snapshot().toMutableMap()
+        data.marketDemand = MarketState.demandSnapshot().toMutableMap()
+        data.marketSigns = MarketState.signs.snapshot().toMutableMap()
         data.savedAt = System.currentTimeMillis()
         data.gameClockMinutes = GameClock.snapshot()
 

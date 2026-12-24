@@ -83,7 +83,7 @@ class GameWorldAiHelpersTest {
         val flags = Faction.entries.filter { harboursOf(it).isNotEmpty() }
         for (flag in flags) {
             val own = world.aiShips.filter { it.faction == flag }
-            assertEquals(TRADE_SHIPS_PER_FACTION, own.count { it.role == AiShipRole.TRADE }, "$flag traders")
+            assertEquals(harboursOf(flag).size, own.count { it.role == AiShipRole.TRADE }, "$flag traders, one to a port")
             assertEquals(MILITARY_SHIPS_PER_FACTION, own.count { it.role == AiShipRole.MILITARY }, "$flag warships")
             for (ship in own) {
                 assertTrue(harboursOf(flag).holds(ship.anchor), "${ship.displayName} anchored away from home")
@@ -91,7 +91,7 @@ class GameWorldAiHelpersTest {
         }
         assertEquals(PIRATE_SHIP_COUNT, world.aiShips.count { it.role == AiShipRole.PIRATE })
         assertEquals(
-            flags.size * (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) + PIRATE_SHIP_COUNT,
+            ports.size + flags.size * MILITARY_SHIPS_PER_FACTION + PIRATE_SHIP_COUNT,
             world.aiShips.size,
             "nobody else at sea"
         )
@@ -222,7 +222,13 @@ class GameWorldAiHelpersTest {
 
             GameRandom.withSeed(9L) { world.respawnReplacement(defeated) }
 
-            val replacement = world.aiShips.single()
+            // A warship lies off its harbour at once; a trader fits out in it, and comes out like any other.
+            val replacement = if (role == AiShipRole.TRADE) {
+                assertTrue(world.aiShips.isEmpty(), "a new trader appeared out of nowhere at sea")
+                world.merchantmen.inPort.single().ship
+            } else {
+                world.aiShips.single()
+            }
             assertEquals(role, replacement.role)
             assertEquals(faction, replacement.faction)
             assertTrue(harboursOf(faction).holds(replacement.anchor), "$role replacement born away from home")

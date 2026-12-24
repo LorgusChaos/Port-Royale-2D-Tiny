@@ -20,7 +20,8 @@ import com.portroyale.tiny.world.Ports
 // PortFrameArt.TAVERN leaves 832x577 of clear parchment - the widest panel of the four and the
 // shortest, since the shelves eat into the top and bottom rather than the sides. The budget:
 // 48 for the crew line, 210 for a row of candidate cards, 36 for the caption, 44 for the way out,
-// and what is left (about 240) for the captains already at sea.
+// and what is left (about 240) for the captains already at sea: a line each, room for five. With
+// their reports under them, four captains and a ship to crew used to push "Back" off the panel.
 private const val CARD_W = 156f
 /** A card is 156 wide and the panel's own lettering is sized for a full-width table row, so every
  *  line on a card is scaled down and kept short enough not to run into the card beside it. Scene2D
@@ -34,14 +35,15 @@ private const val PORTRAIT = 56f
 private const val HEADER_H = 48f
 private const val CAPTION_H = 36f
 private const val BUTTON_H = 42f
-private const val REPORT_W = 690f
+private const val CAPTAIN_W = 690f
 private const val RECALL_W = 120f
 
 /** Tavern sub-screen: crew an idle ship (see FleetDockUI - ships are bought/boarded/named at the
  *  Docks, but crewed with people here) with either a freshly-rolled candidate (3 offered at a
  *  time, paid) or an already-hired captain who's currently idle (free - they're already on the
  *  payroll). Hiring is only possible with at least one idle ship in this port. Also lists every
- *  active captain with their last report and a Recall button. The player only sets the ship and
+ *  active captain with a Recall button - what they last reported is in their own window, a click on
+ *  their ship away - and has the talk of the sea for anyone who asks around (see TavernTalk). The player only sets the ship and
  *  the two ports - which good to carry is the captain's own call (see FleetSimulation.attemptBuy),
  *  so there's no good picker here.
  *
@@ -52,7 +54,8 @@ private const val RECALL_W = 120f
 class TavernUI(
     private val player: Player,
     private val distanceBetween: (String, String) -> Float,
-    private val onBack: () -> Unit
+    private val onBack: () -> Unit,
+    private val onAskAround: (port: String) -> Unit
 ) {
 
     val stage = Stage(UiScale.viewport())
@@ -159,7 +162,13 @@ class TavernUI(
 
         // The way back lives at the foot of the panel because this frame has no painted (X).
         panel.add().grow().row()
-        panel.add(frame.button("Back") { leave() }).width(180f).height(BUTTON_H).left()
+        val foot = Table()
+        foot.add(frame.button("Back") { leave() }).width(180f).height(BUTTON_H).padRight(18f)
+        foot.add(frame.button("Ask around") {
+            AudioManager.playClick()
+            onAskAround(currentPort)
+        }).width(220f).height(BUTTON_H)
+        panel.add(foot).left()
 
         frame.content.add(panel).grow()
     }
@@ -201,22 +210,20 @@ class TavernUI(
         }
         for (captain in active) {
             val ship = player.ownedShips.find { it.id == captain.shipId }
-            activePanel.add(frame.bodyLabel().apply {
-                setText("${captain.name} (${ship?.name ?: "?"}) - ${captain.portA} <-> ${captain.portB}")
-            }).left().colspan(2).padTop(8f).row()
-
-            val statusLabel = frame.bodyLabel()
             val cargoGood = captain.cargoGood
             val hasCargo = captain.cargoUnits > 0 && cargoGood != null
             val armed = hasCargo && armedRecall === captain
-            var report = "${captain.lastReport}  Lifetime profit: ${captain.totalProfit}g"
-            if (armed && cargoGood != null) {
-                report += "\nRecalling ${captain.name} now writes off ${captain.cargoUnits}x ${cargoGood.displayName} " +
-                    "(cost ${captain.cargoCostTotal}g)."
-            }
-            statusLabel.setText(report)
-            statusLabel.setWrap(true)
-            activePanel.add(statusLabel).left().width(REPORT_W).padBottom(4f)
+            activePanel.add(frame.bodyLabel().apply {
+                setText(
+                    if (armed && cargoGood != null) {
+                        "Recall writes off ${captain.cargoUnits}x ${cargoGood.displayName} (${captain.cargoCostTotal}g)."
+                    } else {
+                        "${captain.name} (${ship?.name ?: "?"}) - ${captain.portA} <-> ${captain.portB}"
+                    }
+                )
+                setFontScale(HEADER_TEXT_SCALE)
+                setEllipsis(true) // two long names and two long ports would run under the button
+            }).left().width(CAPTAIN_W)
 
             activePanel.add(frame.button(if (armed) "Confirm recall" else "Recall", fontScale = if (armed) CARD_TEXT_SCALE else 1f) {
                 AudioManager.playClick()

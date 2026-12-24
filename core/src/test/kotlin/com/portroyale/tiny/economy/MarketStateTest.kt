@@ -1,5 +1,6 @@
 package com.portroyale.tiny.economy
 
+import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.world.Ports
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -63,7 +64,7 @@ class MarketStateTest {
     }
 
     @Test
-    fun `stock drifts back toward neutral over time`() {
+    fun `a good the town neither makes nor needs goes back to neutral over time`() {
         repeat(10) { MarketState.onBuy("Havana", Good.SUGAR) }
         val disturbed = MarketState.dynamicMultiplier("Havana", Good.SUGAR)
         assertTrue(disturbed > 1f)
@@ -75,17 +76,94 @@ class MarketStateTest {
     }
 
     @Test
-    fun `drift settles exactly on neutral instead of overshooting past it`() {
+    fun `and settles there instead of going past it`() {
         repeat(5) { MarketState.onSell("Havana", Good.SUGAR) }
         MarketState.update(10_000f) // far more than enough to close the gap
         assertEquals(1f, MarketState.dynamicMultiplier("Havana", Good.SUGAR), 0.0001f)
     }
 
     @Test
-    fun `drift on an untouched market changes nothing`() {
+    fun `left alone, such a good does not move at all`() {
         val before = MarketState.buyPrice("Havana", Good.SUGAR)
         MarketState.update(600f)
         assertEquals(before, MarketState.buyPrice("Havana", Good.SUGAR))
+    }
+
+    @Test
+    fun `half of a trade is forgotten in five minutes, and all but a tenth in a quarter of an hour`() {
+        repeat(8) { MarketState.onSell("San Juan", Good.SUGAR) } // a middling town: 0.48 over half full
+        val dent = 1f - MarketState.dynamicMultiplier("San Juan", Good.SUGAR)
+        MarketState.update(300f)
+        assertEquals(0.5f, (1f - MarketState.dynamicMultiplier("San Juan", Good.SUGAR)) / dent, 0.02f)
+        MarketState.update(600f)
+        assertEquals(0.125f, (1f - MarketState.dynamicMultiplier("San Juan", Good.SUGAR)) / dent, 0.01f)
+    }
+
+    @Test
+    fun `a town fills up with what it makes and runs short of what it needs`() {
+        GameRandom.withSeed(3L) {
+            repeat(180) { MarketState.update(10f) } // half an hour with no ships calling
+            assertTrue(MarketState.fill("Portobelo", Good.SILVER) > 0.55f, "silver: ${MarketState.fill("Portobelo", Good.SILVER)}")
+            assertTrue(MarketState.fill("Portobelo", Good.TOBACCO) < 0.48f, "tobacco: ${MarketState.fill("Portobelo", Good.TOBACCO)}")
+            assertEquals(0.5f, MarketState.fill("Portobelo", Good.SUGAR), "sugar is nothing to Portobelo either way")
+        }
+    }
+
+    @Test
+    fun `a price comes back to what the town is short of today, not to what it was`() {
+        GameRandom.withSeed(3L) {
+            MarketState.openForTrade()
+            repeat(6) { MarketState.onSell("Portobelo", Good.TOBACCO) }
+            repeat(360) { MarketState.update(10f) } // an hour: the sale is long forgotten, the day has changed
+            val sold = MarketState.combinedMultiplier("Portobelo", Good.TOBACCO)
+            assertTrue(sold in 1.3f * 0.7f..1.3f * 1.3f)
+        }
+        // The same hour with and without the sale ends at the same price: only the town decides it.
+        fun afterAnHour(sale: Int): Float = GameRandom.withSeed(3L) {
+            MarketState.openForTrade()
+            repeat(sale) { MarketState.onSell("Portobelo", Good.TOBACCO) }
+            repeat(360) { MarketState.update(10f) }
+            MarketState.combinedMultiplier("Portobelo", Good.TOBACCO)
+        }
+        assertEquals(afterAnHour(0), afterAnHour(6), 0.005f)
+    }
+
+    @Test
+    fun `making and using rise and fall by themselves, and stay within reason`() {
+        GameRandom.withSeed(3L) {
+            MarketState.openForTrade()
+            val seen = List(48) { // eight hours, a look every ten minutes
+                repeat(60) { MarketState.update(10f) }
+                MarketState.fill("Havana", Good.SPICES)
+            }
+            assertTrue(seen.max() - seen.min() > 0.1f, "the same all day: $seen")
+            assertTrue(seen.average() in 0.15..0.5, "Havana needs spices, so its store is on the empty side: ${seen.average()}")
+        }
+    }
+
+    @Test
+    fun `a big town takes more of a good than a small one before its price is on the floor`() {
+        fun unitsToTheFloor(port: String): Int {
+            var units = 0
+            while (MarketState.fill(port, Good.SUGAR) < 1f) {
+                MarketState.onSell(port, Good.SUGAR)
+                units++
+            }
+            return units
+        }
+        assertEquals(listOf(25, 17, 12), listOf("Havana", "San Juan", "Roatan").map(::unitsToTheFloor))
+        assertEquals(TownSize.LARGE, Market.townSize("Havana"))
+        assertEquals(TownSize.MEDIUM, Market.townSize("San Juan"))
+        assertEquals(TownSize.SMALL, Market.townSize("Roatan"))
+    }
+
+    @Test
+    fun `what a sale would fetch is what it does fetch, in a town of any size`() {
+        for (port in listOf("Havana", "San Juan", "Roatan")) {
+            val promised = MarketState.projectedSellPrices(port, Good.SUGAR, 9)
+            val fetched = List(9) { MarketState.sellPrice(port, Good.SUGAR).also { MarketState.onSell(port, Good.SUGAR) } }
+            assertEquals(promised, fetched, port)
+        }
     }
 
     @Test
@@ -120,21 +198,6 @@ class MarketStateTest {
     }
 
     @Test
-    fun `the notable-goods list is capped so the map stays readable`() {
-        listOf(Good.SUGAR, Good.RUM, Good.TOBACCO, Good.COTTON, Good.SPICES, Good.WOOD)
-            .forEach { good -> repeat(30) { MarketState.onSell("Nowhere", good) } }
-        assertEquals(4, MarketState.notableGoods("Nowhere").size)
-    }
-
-    @Test
-    fun `notable goods agree with the single-good notability check`() {
-        repeat(30) { MarketState.onSell("Havana", Good.SILVER) }
-        for ((good, cheap) in MarketState.notableGoods("Havana")) {
-            assertEquals(MarketState.notability("Havana", good), cheap)
-        }
-    }
-
-    @Test
     fun `a snapshot survives a round trip through restore`() {
         repeat(4) { MarketState.onBuy("Havana", Good.SUGAR) }
         repeat(9) { MarketState.onSell("Nassau", Good.RUM) }
@@ -147,6 +210,32 @@ class MarketStateTest {
 
         assertEquals(havanaBefore, MarketState.buyPrice("Havana", Good.SUGAR))
         assertEquals(nassauBefore, MarketState.sellPrice("Nassau", Good.RUM))
+    }
+
+    @Test
+    fun `today's demand comes back with the stock, so prices go on the way they were going`() {
+        fun halfAnHourOn(): List<Int> = GameRandom.withSeed(9L) {
+            repeat(180) { MarketState.update(10f) }
+            Ports.ALL.flatMap { port -> Good.entries.map { MarketState.buyPrice(port.name, it) } }
+        }
+        GameRandom.withSeed(4L) { MarketState.openForTrade() }
+        val stock = MarketState.snapshot()
+        val demand = MarketState.demandSnapshot()
+        val expected = halfAnHourOn()
+
+        MarketState.restore(stock, demand)
+
+        assertEquals(expected, halfAnHourOn())
+    }
+
+    @Test
+    fun `a save from before towns had goods of their own opens on markets that have been going for a while`() {
+        GameRandom.withSeed(4L) {
+            MarketState.restore(mapOf("Havana|SUGAR" to -0.5f))
+            assertEquals(0.25f, MarketState.fill("Havana", Good.SUGAR), 0.0001f)
+            assertTrue(Ports.ALL.any { MarketState.fill(it.name, Market.dearestByNature(it.name)) < 0.4f }, "nobody is short of anything")
+            assertTrue(MarketState.demandSnapshot().isNotEmpty())
+        }
     }
 
     @Test

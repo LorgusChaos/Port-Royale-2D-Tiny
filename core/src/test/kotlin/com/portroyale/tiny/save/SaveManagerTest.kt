@@ -4,6 +4,7 @@ import com.portroyale.tiny.economy.DEFAULT_LEG_MINUTES
 import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
+import com.portroyale.tiny.world.ToastIcon
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.economy.Player
 import java.io.File
@@ -618,5 +619,41 @@ class SaveManagerTest {
         }
 
         assertEquals(5, SaveManager.resolveActiveShipId(data, SaveManager.resolveOwnedShips(data)))
+    }
+
+    @Test
+    fun `the player's own moment goes through the save file whole - port, screen, speed and unread messages`() {
+        val data = GameSaveData()
+        data.marketDemand["Havana|SPICES"] = 0.75f
+        data.marketSigns["Havana"] = "SPICES|TOBACCO|SPICES"
+        data.screen = ScreenSaveEntry().apply {
+            port = "Havana"
+            portScreen = "MARKET"
+            speedStep = 2
+            paused = true
+            messages.add(MessageSaveEntry().apply { text = "A half-sunken crate yields 2 Rum!"; icon = ToastIcon.Cargo(Good.RUM).key })
+            messages.add(MessageSaveEntry().apply { text = "A Pirate Ship closes in!"; icon = ToastIcon.Debt.key; encounterShip = 17 })
+        }
+
+        val back = SaveManager.fromJson(SaveManager.toJson(data))
+
+        assertEquals(0.75f, back.marketDemand["Havana|SPICES"])
+        assertEquals("SPICES|TOBACCO|SPICES", back.marketSigns["Havana"])
+        val screen = assertNotNull(back.screen)
+        assertEquals(listOf<Any>("Havana", "MARKET", 2, true), listOf<Any>(screen.port, screen.portScreen, screen.speedStep, screen.paused))
+        assertEquals(listOf(-1, 17), screen.messages.map { it.encounterShip })
+        assertEquals("A half-sunken crate yields 2 Rum!", screen.messages.first().text)
+        assertEquals(ToastIcon.Cargo(Good.RUM), ToastIcon.of(screen.messages.first().icon))
+    }
+
+    @Test
+    fun `a save from before the moment was kept has none, and every message picture has a name of its own`() {
+        assertNull(SaveManager.fromJson("{ captainName: Old }").screen)
+        val icons = listOf(
+            ToastIcon.Coin, ToastIcon.Bottle, ToastIcon.Castaway, ToastIcon.Debt, ToastIcon.Property, ToastIcon.Warehouse
+        ) + Good.entries.map { ToastIcon.Cargo(it) }
+        assertEquals(icons.size, icons.map { it.key }.toSet().size)
+        for (icon in icons) assertEquals(icon, ToastIcon.of(icon.key))
+        assertEquals(ToastIcon.Property, ToastIcon.of("a picture this build does not know"))
     }
 }

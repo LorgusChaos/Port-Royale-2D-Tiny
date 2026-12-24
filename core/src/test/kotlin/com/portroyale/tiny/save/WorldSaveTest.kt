@@ -6,16 +6,21 @@ import com.badlogic.gdx.utils.GdxNativesLoader
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Captain
 import com.portroyale.tiny.economy.FleetSimulation
+import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
 import com.portroyale.tiny.world.AiShip
+import com.portroyale.tiny.world.AiShipRole
 import com.portroyale.tiny.world.FleetPathEntry
 import com.portroyale.tiny.world.GameClock
 import com.portroyale.tiny.world.GameWorld
+import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.MapProjection
 import com.portroyale.tiny.world.ResolvedPort
+import com.portroyale.tiny.world.ShipInPort
+import com.portroyale.tiny.world.TavernTalk
 import com.portroyale.tiny.world.ToastIcon
 import com.portroyale.tiny.world.WorldEvents
 import com.portroyale.tiny.world.WorldMap
@@ -153,7 +158,7 @@ class WorldSaveTest {
         "outbound" to ship.outbound, "attackCooldown" to ship.attackCooldown, "avoidedThreat" to ship.avoidedThreat?.id,
         "threatCheckCooldown" to ship.threatCheckCooldown, "giveUpCooldown" to ship.giveUpCooldown,
         "isPursuing" to ship.isPursuing, "pursuingCaptain" to ship.pursuingCaptain?.name,
-        "pursuitBlockedFor" to ship.pursuitBlockedFor
+        "pursuitBlockedFor" to ship.pursuitBlockedFor, "hold" to ship.hold, "boundFor" to ship.boundFor
     )
 
     /** The fields where two fleets differ, ship by ship - readable where a whole-list diff is not. */
@@ -177,6 +182,63 @@ class WorldSaveTest {
             assertTrue(diff.isEmpty(), diff.take(12).joinToString("\n"))
             assertSame(back.aiShips[1], back.aiShips[0].quarry, "the chase points at a copy, not at the ship in the world")
             assertSame(captain, back.aiShips[4].pursuingCaptain)
+        }
+    }
+
+    @Test
+    fun `traders in port, lost cargoes and the talk of the taverns come back too`() {
+        GameRandom.withSeed(SEED) {
+            val world = busyWorld()
+            val trade = world.merchantmen
+            val havana = ports.first { it.port.name == "Havana" }
+            val moored = trade.fitOut(havana).also {
+                it.hold = Good.TOBACCO
+                it.boundFor = "Santo Domingo"
+            }
+            trade.inPort += ShipInPort(moored, havana, 12.5f)
+            trade.lostCargoes += LostCargo(Good.RUM, "San Juan", 40f)
+            world.tavernTalk.told = listOf(TavernTalk.News(TavernTalk.Kind.SHORTAGE, "Oranjestad", Good.SUGAR, true))
+            world.tavernTalk.toldAt = 30f
+            world.tavernTalk.lastCalls["Nassau"] = 20f
+            world.pendingEncounter = world.aiShips.first()
+
+            val back = roundTrip(world)
+
+            val berth = back.merchantmen.inPort.last()
+            assertEquals("Havana" to 12.5f, berth.port.port.name to berth.secondsLeft)
+            assertEquals(fingerprint(moored), fingerprint(berth.ship))
+            assertTrue(AiShip.nextId > berth.ship.id, "a ship launched after the load would take the id of one in port")
+            val lost = back.merchantmen.lostCargoes.last()
+            assertEquals(Triple(Good.RUM, "San Juan", 40f), Triple(lost.good, lost.port, lost.atGameMinutes))
+            assertEquals(world.tavernTalk.told, back.tavernTalk.told)
+            assertEquals(30f, back.tavernTalk.toldAt)
+            assertEquals(20f, back.tavernTalk.lastCalls["Nassau"])
+            assertSame(back.aiShips.first(), back.pendingEncounter)
+        }
+    }
+
+    @Test
+    fun `a save from before traders carried cargo keeps its sea and is given what it lacks`() {
+        GameRandom.withSeed(SEED) {
+            val world = GameWorld(worldMap, ports, player, Silent)
+            world.spawnAiShips()
+            val old = WorldSave.capture(world, player)
+            old.knowsTrade = false
+            // As it was: a handful of traders, none with a cargo or a port to their name.
+            val traders = old.ships.filter { it.role == "TRADE" }
+            old.ships.removeAll(traders.drop(16))
+            old.ships.forEach { it.hold = ""; it.boundFor = "" }
+
+            val back = GameWorld(worldMap, ports, player, Silent)
+            assertTrue(WorldSave.restore(old, back, player))
+
+            assertEquals(old.ships.map { it.id }, back.aiShips.map { it.id }, "the sea is not the one that was saved")
+            val atSea = back.aiShips.filter { it.role == AiShipRole.TRADE }
+            assertTrue(atSea.all { it.boundFor.isNotEmpty() }, "a trader under way and bound for nowhere")
+            for (port in ports) {
+                val own = (atSea + back.merchantmen.inPort.map { it.ship }).filter { it.anchor.epsilonEquals(port.approachPoint, 0.01f) }
+                assertTrue(own.isNotEmpty(), "${port.port.name} has no trader")
+            }
         }
     }
 

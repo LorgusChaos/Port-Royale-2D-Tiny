@@ -262,8 +262,8 @@ class GameWorldRaidsTest {
 
             assertNull(world.activeRaid)
             assertFalse(world.aiShips.any { it === victim })
-            assertEquals(fleetSize, world.aiShips.size)
-            val replacement = world.aiShips.last()
+            assertEquals(fleetSize, world.aiShips.size + world.merchantmen.inPort.size)
+            val replacement = world.merchantmen.inPort.single().ship
             assertEquals(AiShipRole.TRADE, replacement.role)
             assertEquals(victim.faction, replacement.faction)
         }

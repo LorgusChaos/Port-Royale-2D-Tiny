@@ -2,6 +2,8 @@ package com.portroyale.tiny.economy
 
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
+import com.portroyale.tiny.world.GameClock
+import com.portroyale.tiny.world.PortStay
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -388,6 +390,39 @@ class FleetSimulationTest {
 
         assertFalse(captain.headingToB, "the captain now heads back to the home port")
         assertTrue(captain.arrivesAtGameMinutes > arrival, "a fresh leg was not booked")
+    }
+
+    @Test
+    fun `between legs a captain's ship lies in port as long as any trader does`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        assertFalse(captain.isInPort(0.1f), "a captain just hired puts to sea at once")
+        val arrival = captain.arrivesAtGameMinutes
+        assertFalse(captain.isInPort(arrival - 0.1f))
+
+        FleetSimulation.update(player, arrival, anyDistance)
+
+        val leaves = captain.arrivesAtGameMinutes - captain.legDurationGameMinutes
+        val stay = leaves - arrival
+        val shortest = GameClock.realSecondsToGameMinutes(PortStay.MIN_SECONDS)
+        val longest = GameClock.realSecondsToGameMinutes(PortStay.MAX_SECONDS)
+        assertTrue(stay in shortest - 0.1f..longest + 0.1f, "in port for $stay game minutes")
+        assertTrue(captain.isInPort(arrival + 0.1f))
+        assertTrue(captain.isInPort(leaves - 0.2f))
+        assertFalse(captain.isInPort(leaves + 0.1f))
+        assertEquals(0f, captain.legProgress(leaves - 0.2f), "the leg does not begin before the ship leaves")
+    }
+
+    @Test
+    fun `a captain waiting out trouble in a port is in it, and one still running for it is not`() {
+        val (player, sloopId) = playerWithSpareSloop()
+        FleetSimulation.hire(player, captain(), sloopId, portA, portB, 0f, anyDistance)
+        val captain = player.captains.single()
+        FleetSimulation.departForShelter(captain, "Nassau", legMinutes = 5f, currentGameMinutes = 1f)
+        assertFalse(captain.isInPort(3f))
+        FleetSimulation.update(player, 6.5f, anyDistance)
+        assertTrue(captain.isInPort(7f))
     }
 
     @Test

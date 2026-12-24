@@ -6,8 +6,8 @@ private val STEPS = floatArrayOf(1f, 2f, 5f, 10f, 20f)
  *  (player, fleet captains, AI ships), GameClock, fouling, market drift, sea-event timers. NOT
  *  applied to real-time UI/meta things (Scene2D stage animation, camera pan, the autosave
  *  interval, click-feedback flashes) - see PortRoyaleGame's worldDelta split in render(). Reset
- *  to 1x on every new game/load (see PortRoyaleGame.newGame/loadGame) - deliberately not part of
- *  the save data, it's a play-session convenience, not world state. */
+ *  to 1x on every new game. A save keeps it with the rest of the moment: loading one is meant to
+ *  feel like letting go of the pause button, and that does not change the speed. */
 object GameSpeed {
     var stepIndex = 0
         private set
@@ -29,5 +29,11 @@ object GameSpeed {
     fun reset() {
         stepIndex = 0
         paused = false
+    }
+
+    /** The speed a save was made at, paused or not. */
+    fun restore(step: Int, wasPaused: Boolean) {
+        stepIndex = step.coerceIn(0, STEPS.size - 1)
+        paused = wasPaused
     }
 }

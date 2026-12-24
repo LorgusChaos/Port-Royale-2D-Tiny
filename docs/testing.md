@@ -8,7 +8,8 @@
 - **`MarketState`, `GameClock` and `GameSpeed` are singletons with process-wide mutable state.**
   Any test class that touches a price, a date or the speed multiplier needs a `@BeforeTest` that
   calls `.reset()`, or trades from one test leak into another's prices and the failure looks like
-  a logic bug in whichever test happened to run second.
+  a logic bug in whichever test happened to run second. A fleet counts as touching prices: every
+  trader buys a cargo as it sets out (`spawnAiShips`) and sells it wherever it makes port.
 - **Every roll goes through `GameRandom`, so wrap the test in `GameRandom.withSeed(n) { … }`.**
   Combat (`CombatState`, `FleetCombatResolver`), the AI, raids and sea events all draw from it, and
   `RandomnessSourceTest` fails the build if anything in `core/src/main` takes a chance elsewhere.

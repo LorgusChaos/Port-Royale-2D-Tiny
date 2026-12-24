@@ -3,19 +3,23 @@ package com.portroyale.tiny.save
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.diagnostics.GameLog
+import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.world.AiShip
 import com.portroyale.tiny.world.AiShipRole
 import com.portroyale.tiny.world.FleetPathEntry
 import com.portroyale.tiny.world.GameWorld
+import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.NavMode
 import com.portroyale.tiny.world.PirateRaid
 import com.portroyale.tiny.world.PirateVoyage
 import com.portroyale.tiny.world.RaidPhase
 import com.portroyale.tiny.world.SeaEventPoint
 import com.portroyale.tiny.world.SeaEventType
+import com.portroyale.tiny.world.ShipInPort
 import com.portroyale.tiny.world.SinkMark
+import com.portroyale.tiny.world.TavernTalk
 
 /*
  * The world in a save (Project design/decisions/full-save.md; REVIEW.md, finding 12 as revised by
@@ -49,6 +53,36 @@ class WorldSaveData {
     var shipHeadingDeg: Float = 0f
     var fleetScanOffset: Int = 0
     var fleetPaths: MutableList<FleetPathSaveEntry> = mutableListOf()
+    /** False in a save from before traders carried cargo and went into port, whose traders are
+     *  given what they lack on the way in - see WorldSave.restore. */
+    var knowsTrade: Boolean = false
+    var inPort: MutableList<ShipInPortSaveEntry> = mutableListOf()
+    var lostCargoes: MutableList<LostCargoSaveEntry> = mutableListOf()
+    var tavernNews: MutableList<TavernNewsSaveEntry> = mutableListOf()
+    /** When that news was heard, in game minutes; -1 before anyone asked. */
+    var tavernToldAt: Float = -1f
+    var lastCalls: MutableMap<String, Float> = mutableMapOf()
+    var pendingEncounterId: Int = -1
+}
+
+/** A trader in port - not among [WorldSaveData.ships], as it is not at sea. */
+class ShipInPortSaveEntry {
+    var ship: AiShipSaveEntry = AiShipSaveEntry()
+    var port: String = ""
+    var secondsLeft: Float = 0f
+}
+
+class LostCargoSaveEntry {
+    var good: String = ""
+    var port: String = ""
+    var atGameMinutes: Float = 0f
+}
+
+class TavernNewsSaveEntry {
+    var kind: String = ""
+    var port: String = ""
+    var good: String = ""
+    var utmost: Boolean = false
 }
 
 class AiShipSaveEntry {
@@ -99,6 +133,9 @@ class AiShipSaveEntry {
     var isPursuing: Boolean = false
     var pursuingCaptain: Int = -1
     var pursuitBlockedFor: Float = 0f
+    /** What a trader has aboard and the port it is for; "" for neither. */
+    var hold: String = ""
+    var boundFor: String = ""
 }
 
 class RaidSaveEntry {
@@ -178,6 +215,8 @@ object WorldSave {
                 avoidedThreatId = entry.avoidedThreat?.id ?: -1
             }
         }.toMutableList()
+        captureTrade(world, player, data)
+        data.pendingEncounterId = world.pendingEncounter?.id ?: -1
         return data
     }
 
@@ -203,6 +242,8 @@ object WorldSave {
         world.aiShips.clear()
         world.aiShips.addAll(ships)
         AiShip.nextId = maxOf(data.nextShipId, (ships.maxOfOrNull { it.id } ?: 0) + 1)
+        restoreTrade(data, world)
+        world.pendingEncounter = byId[data.pendingEncounterId]
 
         world.activeRaid = if (data.hasRaid) restoreRaid(data.raid, byId) else null
         world.secondsUntilNextRaid = data.secondsUntilNextRaid
@@ -240,6 +281,70 @@ object WorldSave {
         }
         return true
     }
+
+    // --- the world's trade --------------------------------------------------------------------
+
+    private fun captureTrade(world: GameWorld, player: Player, data: WorldSaveData) {
+        data.knowsTrade = true
+        data.inPort = world.merchantmen.inPort.map { berth ->
+            ShipInPortSaveEntry().apply {
+                ship = capture(berth.ship, player)
+                port = berth.port.port.name
+                secondsLeft = berth.secondsLeft
+            }
+        }.toMutableList()
+        data.lostCargoes = world.merchantmen.lostCargoes.map { lost ->
+            LostCargoSaveEntry().apply {
+                good = lost.good.name
+                port = lost.port
+                atGameMinutes = lost.atGameMinutes
+            }
+        }.toMutableList()
+        data.tavernNews = world.tavernTalk.told.map { news ->
+            TavernNewsSaveEntry().apply {
+                kind = news.kind.name
+                port = news.port
+                good = news.good.name
+                utmost = news.utmost
+            }
+        }.toMutableList()
+        data.tavernToldAt = world.tavernTalk.toldAt ?: -1f
+        data.lastCalls = world.tavernTalk.lastCalls.toMutableMap()
+    }
+
+    private fun restoreTrade(data: WorldSaveData, world: GameWorld) {
+        val trade = world.merchantmen
+        trade.inPort.clear()
+        trade.lostCargoes.clear()
+        for (entry in data.inPort) {
+            val ship = restoreShip(entry.ship) ?: continue
+            val port = world.ports.firstOrNull { it.port.name == entry.port } ?: continue
+            trade.inPort += ShipInPort(ship, port, entry.secondsLeft)
+            AiShip.nextId = maxOf(AiShip.nextId, ship.id + 1)
+        }
+        for (entry in data.lostCargoes) {
+            goodNamed(entry.good)?.let { trade.lostCargoes += LostCargo(it, entry.port, entry.atGameMinutes) }
+        }
+        world.tavernTalk.told = data.tavernNews.mapNotNull { entry ->
+            val kind = TavernTalk.Kind.entries.firstOrNull { it.name == entry.kind } ?: return@mapNotNull null
+            goodNamed(entry.good)?.let { TavernTalk.News(kind, entry.port, it, entry.utmost) }
+        }
+        world.tavernTalk.toldAt = data.tavernToldAt.takeIf { it >= 0f }
+        world.tavernTalk.lastCalls.clear()
+        world.tavernTalk.lastCalls.putAll(data.lastCalls)
+        if (data.knowsTrade) return
+        // From before traders carried cargo. The port each was making for is now the port it is
+        // bound for, with an empty hold this once; and every port without a trader of its own gets
+        // one, which comes out over the next while.
+        for (ship in world.aiShips) {
+            val to = ship.destination ?: continue
+            if (ship.role != AiShipRole.TRADE) continue
+            world.ports.firstOrNull { it.approachPoint.epsilonEquals(to, 1f) }?.let { ship.boundFor = it.port.name }
+        }
+        trade.fillRoster()
+    }
+
+    private fun goodNamed(name: String): Good? = Good.entries.firstOrNull { it.name == name }
 
     // --- one ship -----------------------------------------------------------------------------
 
@@ -291,6 +396,8 @@ object WorldSave {
         isPursuing = ship.isPursuing
         pursuingCaptain = ship.pursuingCaptain?.let { player.captains.indexOf(it) } ?: -1
         pursuitBlockedFor = ship.pursuitBlockedFor
+        hold = ship.hold?.name ?: ""
+        boundFor = ship.boundFor
     }
 
     /** One ship back, references left for [restore] to wire up; null for a ship whose role or
@@ -350,6 +457,8 @@ object WorldSave {
         ship.giveUpCooldown = entry.giveUpCooldown
         ship.isPursuing = entry.isPursuing
         ship.pursuitBlockedFor = entry.pursuitBlockedFor
+        ship.hold = goodNamed(entry.hold)
+        ship.boundFor = entry.boundFor
         return ship
     }
 

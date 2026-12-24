@@ -31,13 +31,16 @@ import com.portroyale.tiny.diagnostics.ShotRequest
 import com.portroyale.tiny.diagnostics.ShotScreen
 import com.portroyale.tiny.economy.Captain
 import com.portroyale.tiny.economy.Good
+import com.portroyale.tiny.economy.Market
 import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.factions.ReputationTier
 import com.portroyale.tiny.save.AUTOSAVE_NAME
 import com.portroyale.tiny.save.LoadResult
+import com.portroyale.tiny.save.MessageSaveEntry
 import com.portroyale.tiny.save.SaveManager
+import com.portroyale.tiny.save.ScreenSaveEntry
 import com.portroyale.tiny.save.WorldSave
 import com.portroyale.tiny.save.SettingsManager
 import com.portroyale.tiny.ships.ShipTypes
@@ -49,6 +52,7 @@ import com.portroyale.tiny.ui.CombatUI
 import com.portroyale.tiny.ui.EventToastUI
 import com.portroyale.tiny.ui.FleetDockUI
 import com.portroyale.tiny.ui.FortressUI
+import com.portroyale.tiny.ui.HarbourSights
 import com.portroyale.tiny.ui.HudArt
 import com.portroyale.tiny.ui.HudOverlayUI
 import com.portroyale.tiny.ui.ShipStatus
@@ -103,6 +107,12 @@ private const val MARKET_ICON_LABEL_GAP_TARGET_PX = 5f
 private const val PORT_LABEL_OFFSET_X = 18f
 private const val PORT_LABEL_OFFSET_Y = 8f
 private const val MARKET_ICON_DIM_ALPHA = 0.35f
+/** A port too far off to have news from: what it is known for, and plainly not today's. */
+private const val MARKET_ICON_FAR_ALPHA = 0.45f
+/** How far a bold frame reaches past an ordinary one on each side, against the icon's width. */
+private const val MARKET_ICON_BOLD_GROWTH = 0.1f
+/** How long the world has been going when a new game opens - see GameWorld.liveIn. */
+private const val LIVED_IN_SECONDS = 30 * 60f
 private const val DOCKED_GLOW_MIN_SIZE = 50f
 private const val DOCKED_GLOW_MAX_SIZE = 90f
 private const val DOCKED_GLOW_MIN_ALPHA = 0.5f
@@ -231,11 +241,19 @@ class PortRoyaleGame(
     /** How the world speaks to the player: it names the icon, the game owns the picture and the
      *  window. Synchronous, so a toast appears exactly where it always did. */
     private val worldEvents = object : WorldEvents {
-        override fun toast(message: String, icon: ToastIcon) = eventToastUI.show(message, IconFactory.iconFor(icon))
+        override fun toast(message: String, icon: ToastIcon) = eventToastUI.show(message, icon)
         override fun offerEncounter(ship: AiShip) = showEncounterChoice(ship)
         override fun startCombat(ship: AiShip) = startAiCombat(ship)
         override fun arrivedAtPort(port: ResolvedPort) = enterPort(port)
+        override fun shipEnteredPort(ship: AiShip, port: ResolvedPort) = harbourSights.goesIn(
+            ship.spritePath, BASE_SHIP_SPRITE_WIDTH, ship.position, port.worldPos, ship.headingDeg - 90f
+        )
+        override fun shipLeftPort(ship: AiShip) = harbourSights.comesOut(ship)
+        override fun cargoLanded(port: ResolvedPort, good: Good) = harbourSights.lands(port, good)
     }
+
+    /** What is to be seen of ships going into port and coming out - pictures only. */
+    private val harbourSights = HarbourSights()
 
     private var debugOverlayVisible = false
 
@@ -251,6 +269,8 @@ class PortRoyaleGame(
     private var portPulseTime = 0f
     private var autosaveTimer = 0f
     private var hoveredGood: Good? = null
+    /** The ports whose news reaches the player, as of the last frame drawn. */
+    private var portsInReach: Set<ResolvedPort> = emptySet()
     private val hoveredGoodPos = Vector2()
     // False from the moment the player docks until they actually set off again (manual input or
     // a course click) - "Set Sail" alone doesn't reveal the ship, it's still tied up at the
@@ -368,7 +388,7 @@ class PortRoyaleGame(
         shipyardUI = ShipyardUI(player, onBack = ::openShipStatus)
         shipStatusUI = ShipStatusUI(player, onBack = ::openHub, onOpenShipyard = ::openShipyard, onOpenDocks = ::openDocks)
         fortressUI = FortressUI(player, onBack = ::openHub)
-        tavernUI = TavernUI(player, distanceBetween = { from, to -> world.fleetSeaDistance(from, to) }, onBack = ::openHub)
+        tavernUI = TavernUI(player, distanceBetween = { from, to -> world.fleetSeaDistance(from, to) }, onBack = ::openHub, onAskAround = ::askAround)
         fleetDockUI = FleetDockUI(player, onBack = ::openShipStatus)
         warehouseUI = WarehouseUI(player, onBack = ::openHub, onFirstWarehousePurchased = ::showFirstWarehouseTip)
         combatUI = CombatUI(onCombatEnd = ::finishCombat)
@@ -441,6 +461,10 @@ class PortRoyaleGame(
             ShotScreen.FORTRESS -> openFortress()
             ShotScreen.WAREHOUSE -> openWarehouse()
             ShotScreen.TAVERN -> openTavern()
+            ShotScreen.NEWS -> {
+                openTavern()
+                askAround(port.port.name)
+            }
             ShotScreen.DOCKS -> openDocks()
             ShotScreen.HUB, ShotScreen.MENU, ShotScreen.SEA -> {}
         }
@@ -511,7 +535,7 @@ class PortRoyaleGame(
         if (Gdx.input.isKeyJustPressed(Keys.F12)) {
             val path = DiagnosticsFiles.writeScreenshot("screenshot")
             GameLog.log(GameLog.Category.SYSTEM, "screenshot: ${path ?: "failed"}")
-            if (path != null) eventToastUI.show("Screenshot saved to the diagnostics folder.", IconFactory.property)
+            if (path != null) eventToastUI.show("Screenshot saved to the diagnostics folder.", ToastIcon.Property)
         }
 
         if (Gdx.input.isKeyJustPressed(Keys.ESCAPE)) {
@@ -564,6 +588,7 @@ class PortRoyaleGame(
         if (appState == AppState.PLAYING && gameMode == GameMode.SAILING && !eventToastUI.isShowing && !propertyOpen && !captainStatusOpen) {
             handleInput(worldDelta)
             world.updateSailing(worldDelta, Gdx.graphics.deltaTime)
+            if (worldDelta > 0f) harbourSights.update(Gdx.graphics.deltaTime)
             if (!updateDragPan()) updateCameraPan(Gdx.graphics.deltaTime)
         }
         if (rejectedClickTimer > 0f) {
@@ -588,8 +613,10 @@ class PortRoyaleGame(
         if (gameActive) {
             drawAiShips()
             drawFleetShips()
+            harbourSights.drawGoingIn(batch)
             if (shipVisible) drawShip()
             drawMarketIndicators()
+            harbourSights.drawLanded(batch, portsInReach, worldUnitsPerScreenPixel())
         }
         drawPirateSeaLabel()
         drawRaidLabel()
@@ -688,7 +715,7 @@ class PortRoyaleGame(
             touchPoint.set(mapClick)
             viewport.unproject(touchPoint)
 
-            val activeCaptains = player.captains.filter { !it.isIdle }
+            val activeCaptains = player.captains.filter { !it.isIdle && !it.isInPort(GameClock.totalGameMinutes) }
             val nearestCaptain = activeCaptains.minByOrNull { world.fleetShipTransform(it)?.first?.dst(touchPoint) ?: Float.MAX_VALUE }
             val nearestCaptainPos = nearestCaptain?.let { world.fleetShipTransform(it)?.first }
             if (nearestCaptain != null && nearestCaptainPos != null && nearestCaptainPos.dst(touchPoint) <= FLEET_SHIP_CLICK_RADIUS) {
@@ -877,13 +904,17 @@ class PortRoyaleGame(
     /** The game's half of making port (see [GameWorld.arriveAtPort], which has already paid off
      *  any passenger bound here): the port screens, the music, the docked ship. */
     private fun enterPort(port: ResolvedPort) {
+        AudioManager.playPortArrival()
+        dockAt(port)
+        openHub()
+    }
+
+    private fun dockAt(port: ResolvedPort) {
         gameMode = GameMode.IN_PORT
         currentPortName = port.port.name
         portPulseTime = 0f
         shipVisible = false
         AudioManager.pauseSailingMusic()
-        AudioManager.playPortArrival()
-        openHub()
     }
 
     /** Every screen reachable while appState == PLAYING needs eventToastUI.stage in its input
@@ -941,12 +972,21 @@ class PortRoyaleGame(
         Gdx.input.inputProcessor = withToastInput(fleetDockUI.stage)
     }
 
+    /** The tavern's news of the rest of the sea, in the ordinary message window. */
+    private fun askAround(port: String) {
+        val news = world.tavernTalk.ask(port)
+        eventToastUI.show(
+            if (news.isEmpty()) "Nobody here has heard anything worth telling." else news.joinToString("\n\n") { it.words() },
+            ToastIcon.Bottle
+        )
+    }
+
     private fun showFirstWarehouseTip() {
         eventToastUI.show(
-            "Prices drift back toward normal over about 10 in-game minutes. Storing goods here " +
-                "instead of selling right away - and waiting out a low price - can be worth more " +
-                "than an instant sale.",
-            IconFactory.warehouse
+            "A price you have knocked down comes back within ten minutes or so - to whatever the " +
+                "town is short of by then, which changes from hour to hour. Storing goods here and " +
+                "waiting for a better day can be worth more than an instant sale.",
+            ToastIcon.Warehouse
         )
     }
 
@@ -1080,6 +1120,7 @@ class PortRoyaleGame(
         GameSpeed.reset()
         // Nothing from the last game is still waiting to be read (REVIEW.md, finding 20).
         eventToastUI.clear()
+        harbourSights.clear()
         shipVisible = true
         propertyOpen = false
         captainStatusOpen = false
@@ -1094,11 +1135,59 @@ class PortRoyaleGame(
     private fun startNewGame(name: String) {
         captainName = name.ifBlank { "Captain" }
         player.reset()
-        MarketState.reset()
+        MarketState.openForTrade()
         GameClock.reset()
         newWorld()
         world.shipPosition.set(defaultStartPosition())
+        // Half an hour of trade before the player comes, so that the first market they open has
+        // had ships at it. Before beginPlaying, which clears whatever it left to be seen.
+        world.liveIn(LIVED_IN_SECONDS)
         beginPlaying()
+    }
+
+    /** The part of the moment a save has to keep that is not the world - see [returnTo]. */
+    private fun captureScreen() = ScreenSaveEntry().apply {
+        port = if (gameMode == GameMode.IN_PORT || !shipVisible) currentPortName else ""
+        portScreen = if (gameMode == GameMode.IN_PORT) this@PortRoyaleGame.portScreen.name else ""
+        speedStep = GameSpeed.stepIndex
+        paused = GameSpeed.paused
+        messages = eventToastUI.unread.map { unread ->
+            MessageSaveEntry().apply {
+                text = unread.message
+                icon = unread.icon.key
+                encounterShip = if (unread.isQuestion) world.pendingEncounter?.id ?: -1 else -1
+            }
+        }.toMutableList()
+    }
+
+    /** Puts the player back exactly where the save was made: in the port and at the screen they had
+     *  open, at the speed they were running at, with what they had not read yet. */
+    private fun returnTo(saved: ScreenSaveEntry) {
+        GameSpeed.restore(saved.speedStep, saved.paused)
+        resolvedPorts.firstOrNull { it.port.name == saved.port }?.let { port ->
+            if (saved.portScreen.isEmpty()) {
+                currentPortName = port.port.name
+                shipVisible = false
+            } else {
+                dockAt(port)
+                when (PortScreen.entries.firstOrNull { it.name == saved.portScreen } ?: PortScreen.HUB) {
+                    PortScreen.HUB -> openHub()
+                    PortScreen.MARKET -> openMarket()
+                    PortScreen.SHIPYARD -> openShipyard()
+                    PortScreen.SHIP_STATUS -> openShipStatus()
+                    PortScreen.FORTRESS -> openFortress()
+                    PortScreen.WAREHOUSE -> openWarehouse()
+                    PortScreen.TAVERN -> openTavern()
+                    PortScreen.DOCKS -> openDocks()
+                }
+            }
+        }
+        for (message in saved.messages) {
+            val ship = world.pendingEncounter?.takeIf { it.id == message.encounterShip }
+            // A question about a ship that did not come back has nobody left to answer it for.
+            if (ship != null) showEncounterChoice(ship)
+            else if (message.encounterShip < 0) eventToastUI.show(message.text, ToastIcon.of(message.icon))
+        }
     }
 
     /** Loads [saveName]; answers why it could not - for the load screen to show - or null. */
@@ -1119,7 +1208,8 @@ class PortRoyaleGame(
         SaveManager.resolveReputation(data.reputation).forEach { (faction, value) -> player.reputation[faction] = value }
         player.reputationRemainder.clear()
         player.reputationRemainder.putAll(SaveManager.resolveReputationRemainder(data.reputationRemainder))
-        MarketState.restore(data.marketState)
+        MarketState.restore(data.marketState, data.marketDemand)
+        MarketState.signs.restore(data.marketSigns)
         GameClock.restore(data.gameClockMinutes)
         player.warehouses.clear()
         player.warehouses.putAll(SaveManager.resolveWarehouses(data))
@@ -1149,12 +1239,13 @@ class PortRoyaleGame(
         val seaRestored = data.world?.let { WorldSave.restore(it, world, player) } ?: false
         if (!seaRestored) populateWorld()
         beginPlaying()
+        data.screen?.let(::returnTo)
         if (!seaRestored) {
-            eventToastUI.show("This save is from an earlier version - the sea around you is new.", IconFactory.property)
+            eventToastUI.show("This save is from an earlier version - the sea around you is new.", ToastIcon.Property)
         }
         if (loaded.fromBackup) {
             GameLog.log(GameLog.Category.SAVE, "\"$saveName\" was damaged; loaded the copy kept before its last write")
-            eventToastUI.show("\"$saveName\" was damaged - the copy saved before it was loaded instead.", IconFactory.property)
+            eventToastUI.show("\"$saveName\" was damaged - the copy saved before it was loaded instead.", ToastIcon.Property)
         }
         return null
     }
@@ -1162,7 +1253,8 @@ class PortRoyaleGame(
     private fun saveGame(saveName: String) {
         SaveManager.save(
             saveName, captainName, player, world.shipPosition, world.passengerDestination?.port?.name,
-            world = WorldSave.capture(world, player)
+            world = WorldSave.capture(world, player),
+            screen = captureScreen()
         )
     }
 
@@ -1306,7 +1398,7 @@ class PortRoyaleGame(
         eventToastUI.show(
             "Your debt to the ${loan.faction.displayName} commandant is overdue! It has doubled " +
                 "to ${loan.repayAmount}g, and their ships will now attack you on sight.",
-            IconFactory.debt
+            ToastIcon.Debt
         )
     }
 
@@ -1329,7 +1421,7 @@ class PortRoyaleGame(
             )
             eventToastUI.show(
                 "${faction.displayName}: ${previous.label} -> ${tier.label}",
-                if (improved) IconFactory.coin else IconFactory.debt
+                if (improved) ToastIcon.Coin else ToastIcon.Debt
             )
         }
     }
@@ -1362,7 +1454,7 @@ class PortRoyaleGame(
     private fun showEncounterChoice(ship: AiShip) {
         eventToastUI.showChoice(
             "A ${ship.displayName} closes in! Will you fight, or try to sail on?",
-            IconFactory.debt,
+            ToastIcon.Debt,
             "Fight",
             { world.startAiCombat(ship) },
             "Sail On",
@@ -1417,12 +1509,18 @@ class PortRoyaleGame(
         }
     }
 
-    /** A small row of goods icons under each port that's currently notably cheap (green frame)
-     *  or notably expensive (red frame) there - MarketState.notableGoods already caps how many
-     *  show at once, so this never needs to worry about clutter itself. */
-    /** Draws each port's surplus/shortage row, dims an icon if the player's ship sprite is
-     *  currently over it (so the ship stays readable), and tracks whether the cursor is
-     *  hovering one so render() can draw a name tooltip on top of everything else afterward. */
+    /**
+     * Two goods under each port's name: the one it is dearest in, in red, and the one it is cheapest
+     * in, in green - see MarketSigns. A bold frame says the town's store of it is nearly gone, or
+     * nearly bursting.
+     *
+     * That is today's news, and it only reaches so far: a port well away from the player and from
+     * their captains shows, palely, what it is known for at any time. What it is short of today is
+     * for the taverns to tell.
+     *
+     * Dims an icon under the player's own ship, so the ship stays readable, and tracks whether the
+     * cursor is on one so render() can draw its name on top of everything else afterward.
+     */
     private fun drawMarketIndicators() {
         hoveredGood = null
         val mouseWorld = Vector2(Gdx.input.x.toFloat(), Gdx.input.y.toFloat())
@@ -1439,23 +1537,38 @@ class PortRoyaleGame(
         val rowGap = MARKET_ICON_LABEL_GAP_TARGET_PX * upp
         val labelHeight = portLabelWorldHeight()
 
+        portsInReach = world.portsInReach()
         for (resolved in resolvedPorts) {
-            val notable = MarketState.notableGoods(resolved.port.name)
-            if (notable.isEmpty()) continue
+            val name = resolved.port.name
+            val near = resolved in portsInReach
+            val dear = if (near) MarketState.signs.dear(name) else Market.dearestByNature(name)
+            val cheap = if (near) MarketState.signs.cheap(name) else Market.cheapestByNature(name)
 
             var x = resolved.worldPos.x + PORT_LABEL_OFFSET_X
             val y = resolved.worldPos.y + PORT_LABEL_OFFSET_Y - labelHeight - rowGap - iconSize
 
-            for ((good, isSurplus) in notable) {
+            for ((good, isSurplus) in listOf(dear to false, cheap to true)) {
+                if (good == null) continue
+                val bold = near && MarketState.signs.isBold(name, good)
                 val centerX = x + iconSize / 2f
                 val centerY = y + iconSize / 2f
                 val overlapsShip = gameMode == GameMode.SAILING &&
                     world.shipPosition.dst(centerX, centerY) < overlapRadius
-                val alpha = if (overlapsShip) MARKET_ICON_DIM_ALPHA else 1f
+                val alpha = when {
+                    overlapsShip -> MARKET_ICON_DIM_ALPHA
+                    near -> 1f
+                    else -> MARKET_ICON_FAR_ALPHA
+                }
 
                 batch.color = Color(1f, 1f, 1f, alpha)
-                val frame = if (isSurplus) IconFactory.surplusFrame else IconFactory.shortageFrame
-                batch.draw(frame, x, y, iconSize, iconSize)
+                val frame = when {
+                    bold && isSurplus -> IconFactory.surplusFrameBold
+                    bold -> IconFactory.shortageFrameBold
+                    isSurplus -> IconFactory.surplusFrame
+                    else -> IconFactory.shortageFrame
+                }
+                val grown = if (bold) iconSize * MARKET_ICON_BOLD_GROWTH else 0f
+                batch.draw(frame, x - grown, y - grown, iconSize + grown * 2f, iconSize + grown * 2f)
                 val inset = iconSize * 0.15f
                 batch.draw(IconFactory.iconFor(good), x + inset, y + inset, iconSize - inset * 2f, iconSize - inset * 2f)
                 batch.color = Color.WHITE
@@ -1643,6 +1756,15 @@ class PortRoyaleGame(
             val texture = ShipArt.texture(ownedShip.shipType.spritePath)
             val width = BASE_SHIP_SPRITE_WIDTH * ownedShip.shipType.spriteScale * FLEET_SHIP_SPRITE_SCALE
             val height = width * (texture.height.toFloat() / texture.width.toFloat())
+            // Under the same roof as every other trader: into port, out of sight, and out again.
+            val inPort = captain.isInPort(GameClock.totalGameMinutes)
+            val town = resolvedPorts.minByOrNull { it.approachPoint.dst(pos) }?.worldPos ?: pos
+            harbourSights.watch(
+                captain, inPort, ownedShip.shipType.spritePath, width, pos, town,
+                heading - 90f + ownedShip.shipType.spriteRotationDeg
+            )
+            if (inPort) continue
+            batch.color = Color(1f, 1f, 1f, harbourSights.alphaOf(captain))
 
             batch.draw(
                 texture,
@@ -1661,6 +1783,7 @@ class PortRoyaleGame(
                 pos.x + width * 0.2f, pos.y + height * 0.2f,
                 badgeSize, badgeSize
             )
+            batch.color = Color.WHITE
         }
     }
 
@@ -1670,7 +1793,7 @@ class PortRoyaleGame(
             val width = BASE_SHIP_SPRITE_WIDTH
             val height = width * (texture.height.toFloat() / texture.width.toFloat())
 
-            batch.color = ship.tint
+            batch.color = Color(ship.tint.r, ship.tint.g, ship.tint.b, ship.tint.a * harbourSights.alphaOf(ship))
             batch.draw(
                 texture,
                 ship.position.x - width / 2f, ship.position.y - height / 2f,

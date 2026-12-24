@@ -23,6 +23,15 @@ interface WorldEvents {
     fun startCombat(ship: AiShip)
     /** The player's ship has made [port] (see [GameWorld.arriveAtPort]): the game opens the port. */
     fun arrivedAtPort(port: ResolvedPort)
+
+    /** A trader has gone into [port] and is out of sight until [shipLeftPort]. For the picture
+     *  only, like the two below: a world nobody is watching has no use for them. */
+    fun shipEnteredPort(ship: AiShip, port: ResolvedPort) {}
+
+    fun shipLeftPort(ship: AiShip) {}
+
+    /** A merchantman has landed its lot of [good] in [port], where it is cheaper for it. */
+    fun cargoLanded(port: ResolvedPort, good: Good) {}
 }
 
 /** The picture beside a toast. The world only names it; the textures belong to the game
@@ -35,6 +44,24 @@ sealed interface ToastIcon {
      *  activity reported" and the property mark for the navy's answer and the all-clear. */
     data object Debt : ToastIcon
     data object Property : ToastIcon
+    data object Warehouse : ToastIcon
     /** A good's own icon, for anything that hands the player cargo. */
     data class Cargo(val good: Good) : ToastIcon
+
+    /** What a save calls this picture. */
+    val key: String
+        get() = if (this is Cargo) "$CARGO_KEY${good.name}" else PLAIN.entries.first { it.value == this }.key
+
+    companion object {
+        private const val CARGO_KEY = "Cargo:"
+        private val PLAIN: Map<String, ToastIcon> = mapOf(
+            "Coin" to Coin, "Bottle" to Bottle, "Castaway" to Castaway, "Debt" to Debt,
+            "Property" to Property, "Warehouse" to Warehouse
+        )
+
+        /** The picture a save called [key]; the property mark for one this build does not know. */
+        fun of(key: String): ToastIcon = PLAIN[key]
+            ?: Good.entries.firstOrNull { "$CARGO_KEY${it.name}" == key }?.let { Cargo(it) }
+            ?: Property
+    }
 }

@@ -78,7 +78,7 @@ class GameWorldAiUpdateTest {
 
         /** How runWatchdog words a hull that never leaves port. */
         private const val OUT_OF_HARBOUR = "has not got out of harbour"
-        private val EXPECTED_FLEET = (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) * 4 + PIRATE_SHIP_COUNT
+        private val EXPECTED_FLEET = Ports.ALL.size + MILITARY_SHIPS_PER_FACTION * 4 + PIRATE_SHIP_COUNT
     }
 
     private class RecordedEvents : WorldEvents {
@@ -117,6 +117,9 @@ class GameWorldAiUpdateTest {
             t += tick
         }
     }
+
+    /** Ships at sea and traders in port: a ship in port is still in the world, just not on the water. */
+    private fun everyShip() = world.aiShips.size + world.merchantmen.inPort.size
 
     private fun pirate(at: Vector2, tier: Int = 3, speed: Float = 12f, hull: Int = 400) = AiShip(
         role = AiShipRole.PIRATE, faction = null, spritePath = "p.png", tint = Color.WHITE,
@@ -158,7 +161,7 @@ class GameWorldAiUpdateTest {
                 t += TICK
             }
 
-            assertEquals(EXPECTED_FLEET, world.aiShips.size, "every loss is replaced")
+            assertEquals(EXPECTED_FLEET, everyShip(), "every loss is replaced")
             // Distance sailed, not distance from the start: a trader that has been out and back is
             // where it began, and has done exactly what it should.
             for (ship in opening.filter { it in world.aiShips }) {
@@ -268,7 +271,7 @@ class GameWorldAiUpdateTest {
             assertNull(hunter.quarry, "the chase is over once the prize is taken")
             assertTrue(hunter.attackCooldown > 0f, "straight from one fight into the next")
             assertTrue(
-                world.aiShips.any { it !== prey && it.role == AiShipRole.TRADE && it.faction == Faction.SPAIN },
+                world.merchantmen.inPort.any { it.ship !== prey && it.ship.faction == Faction.SPAIN },
                 "the lost merchantman is replaced"
             )
         }
@@ -388,12 +391,12 @@ class GameWorldAiUpdateTest {
             world.checkAiEncounters()
             val gold = player.gold
             val standing = player.reputation[Faction.SPAIN] ?: 0
-            val fleet = world.aiShips.size
+            val fleet = everyShip()
 
             world.finishCombat(CombatOutcome.VICTORY)
 
             assertFalse(trader in world.aiShips)
-            assertEquals(fleet, world.aiShips.size, "the sunk ship is replaced")
+            assertEquals(fleet, everyShip(), "the sunk ship is replaced")
             assertEquals(gold, player.gold, "the prize was paid by the battle itself")
             assertTrue((player.reputation[Faction.SPAIN] ?: 0) < standing, "sinking a Spanish ship cost nothing with Spain")
             assertEquals(ToastIcon.Coin, events.toasts.single().second)
@@ -444,7 +447,7 @@ class GameWorldAiUpdateTest {
             world.sinkShip(victim, "a test")
             world.sinkShip(victim, "a test")
 
-            assertEquals(EXPECTED_FLEET, world.aiShips.size, "the second sinking brought in a second replacement")
+            assertEquals(EXPECTED_FLEET, everyShip(), "the second sinking brought in a second replacement")
         }
     }
 
@@ -464,7 +467,7 @@ class GameWorldAiUpdateTest {
 
             assertFalse(raid.displacedAnchors.containsKey(raider), "the raid still holds the ship the player sank")
             assertFalse(raider in world.aiShips)
-            assertEquals(EXPECTED_FLEET, world.aiShips.size, "the fleet is not back to strength exactly")
+            assertEquals(EXPECTED_FLEET, everyShip(), "the fleet is not back to strength exactly")
         }
     }
 

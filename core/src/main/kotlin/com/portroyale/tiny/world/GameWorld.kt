@@ -11,6 +11,7 @@ import com.portroyale.tiny.diagnostics.WorldWatchdog
 import com.portroyale.tiny.economy.Captain
 import com.portroyale.tiny.economy.FleetSimulation
 import com.portroyale.tiny.economy.Good
+import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.economy.OwnedShip
 import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
@@ -42,10 +43,10 @@ private const val CASTAWAY_REWARD_MAX = 700
 const val AI_SHIP_ARRIVE_THRESHOLD = 16f
 /** How fast a destination's appeal falls off with distance from a ship's anchor, in world units.
  *  Bigger means flatter, and flat is the old aimless wandering. */
-private const val HOME_WATERS_SCALE = 500f
+internal const val HOME_WATERS_SCALE = 500f
 /** How often a ship ignores its own flag entirely when choosing where to go - what keeps home
  *  waters a bias rather than a border. */
-private const val FOREIGN_PORT_CHANCE = 0.12f
+internal const val FOREIGN_PORT_CHANCE = 0.12f
 /** Where a pirate loiters, as a multiple of a port's safe radius: outside it, but within sight. */
 private const val PROWL_RADIUS_MULTIPLIER = 1.25f
 /** How far along its opening route a ship may be placed at start-up. Not 0 or 1: a ship exactly
@@ -71,7 +72,8 @@ const val BUSY_CORRIDOR_RADIUS = 900f
 // Of the three, the military count is the one most likely to need trimming: M14 made a faction's
 // navy react in graded steps, so a player who lets their standing slide now meets far more of
 // these than the old single hostile threshold ever produced.
-const val TRADE_SHIPS_PER_FACTION = 4
+//
+// Traders are not counted here: there is one to a port (see Merchantmen).
 const val MILITARY_SHIPS_PER_FACTION = 3
 const val PIRATE_SHIP_COUNT = 8
 
@@ -175,17 +177,14 @@ private const val BERTH_RADIUS = WorldScale.GALLEON_LENGTH
 /**
  * How long a hull may stay at one spot in harbour before the watchdog asks after it.
  *
- * Nothing in this world lies in port: a ship arrives, comes about and goes out again. Measured
+ * Nothing afloat in this world lies off a port: a ship arrives, comes about and goes out again. Measured
  * over fifty hours with the player taking no part, the longest honest stay was about a minute;
  * hulls that were really caught stayed for anything up to many hours. A player lying close outside
  * a harbour can keep a ship in it for longer, by being hunted or run from, so the report says how
- * far off they are. If ships ever stop to load and unload, this has to outlast the longest of
- * those stops.
+ * far off they are. Traders do stop to load and unload, but not here: they are out of the sea
+ * altogether while they do - see [GameWorld.harboured].
  */
 private const val HARBOUR_OVERSTAY_SECONDS = 120f
-/** What the fleet should always add up to, since every loss is replaced - see runWatchdog. */
-private const val EXPECTED_FLEET_SIZE =
-    (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) * 4 + PIRATE_SHIP_COUNT
 private const val REP_LOSS_TRADE = -8
 private const val REP_LOSS_MILITARY = -15
 // M10b persistence (see PortRoyaleGame.giveUpCooldownFor): a ship that just failed to catch its
@@ -210,6 +209,12 @@ private const val ARRIVE_THRESHOLD = 14f
 const val SHELTER_MAX_GAME_MINUTES = 60f
 /** Longest single move of the player's ship before water is checked again: half a map cell. */
 private const val PLAYER_MOVE_SLICE = 5f
+/** How far a port may be for its prices to be known at sea - see GameWorld.portsInReach. */
+private const val NEWS_REACH = 600f
+/** How GameWorld.liveIn moves the world: a quarter of a second at a time, with an ordinary
+ *  frame's allowance of courses. Half an hour of it takes well under a second. */
+private const val LIVE_IN_TICK_SECONDS = 0.25f
+private const val LIVE_IN_COURSES = 6
 
 private val BOTTLE_MESSAGES = listOf(
     "You find a bottle bobbing in the waves. A note inside reads: 'Fair winds to whoever finds this. - A forgotten sailor'",
@@ -254,6 +259,11 @@ class GameWorld(
     private val events: WorldEvents
 ) {
     val aiShips = mutableListOf<AiShip>()
+    /** The world's trade: what each merchantman carries and where, and those in port just now,
+     *  which are not in [aiShips] while they are there. */
+    val merchantmen = Merchantmen(this, events)
+    /** What the taverns have to say of the rest of the sea. */
+    val tavernTalk = TavernTalk(this)
     var huntedShip: AiShip? = null
 
     val watchdog = WorldWatchdog(WATCHDOG_INTERVAL_SECONDS)
@@ -413,18 +423,15 @@ class GameWorld(
     // that take them there, who is hostile to whom, and where a captain's ship is on its leg.
     // Moved from PortRoyaleGame as they were (review batch 2, step 2). ---
 
-    /** One trade + one military ship per faction patrolling that faction's own ports, plus a
-     *  handful of pirates wandering between any port - a rough population, not simulated economy. */
+    /** A trader for every port, a few warships for every flag patrolling its own ports, and a
+     *  handful of pirates. */
     /** Every ship is anchored where it is born: a faction ship to the harbour it sailed out of, a
      *  pirate to the lair. That anchor is what gives it home waters - see [retargetAiShip]. */
     fun spawnAiShips() {
         for (faction in Faction.entries) {
             val homePorts = ports.filter { it.port.faction == faction }
             if (homePorts.isEmpty()) continue
-            repeat(TRADE_SHIPS_PER_FACTION) {
-                val home = GameRandom.pick(homePorts).approachPoint
-                aiShips.add(AiShipFactory.trade(faction, home.cpy()).anchoredAt(home))
-            }
+            for (home in homePorts) aiShips.add(merchantmen.fitOut(home))
             repeat(MILITARY_SHIPS_PER_FACTION) {
                 val home = GameRandom.pick(homePorts).approachPoint
                 aiShips.add(AiShipFactory.military(faction, home.cpy()).anchoredAt(home))
@@ -661,6 +668,10 @@ class GameWorld(
             }
             return
         }
+        if (ship.role == AiShipRole.TRADE) {
+            merchantmen.retarget(ship)
+            return
+        }
         // Several attempts, because a destination can legitimately be no good: A* returns an
         // empty route for a place the ship is already sitting on, and the old code could not tell
         // that apart from "no route exists" - it left the ship with no route at all, which is a
@@ -669,7 +680,7 @@ class GameWorld(
         // and pirates home from a cruise sat down permanently for exactly this reason.
         repeat(RETARGET_ATTEMPTS) {
             val destination = when (ship.role) {
-                AiShipRole.TRADE -> weightedPort(ship)?.approachPoint
+                AiShipRole.TRADE -> return // has voyages of its own, above
                 AiShipRole.MILITARY -> if (ship.outbound) weightedPort(ship)?.approachPoint else ship.anchor
                 // A pirate goes where its cruise says, not where the old home-waters weighting
                 // pulled it - that weighting is precisely what kept the whole fleet in one corner.
@@ -719,7 +730,7 @@ class GameWorld(
      * keeps home waters a leaning rather than a fence - ships of every flag do turn up everywhere,
      * just not in equal numbers.
      */
-    private fun weightedPort(ship: AiShip): ResolvedPort? {
+    internal fun weightedPort(ship: AiShip): ResolvedPort? {
         val ownWaters = ship.faction?.takeIf { GameRandom.nextFloat() >= FOREIGN_PORT_CHANCE }
             ?.let { faction -> ports.filter { it.port.faction == faction } }
             ?.takeIf { it.size > 1 }
@@ -790,6 +801,10 @@ class GameWorld(
         } else {
             pirateLairAnchor()
         } ?: return
+        if (defeated.role == AiShipRole.TRADE) {
+            merchantmen.replace(defeated)
+            return
+        }
         if (defeated.role == AiShipRole.PIRATE) {
             // A replacement that always appears at the lair is how the north-west corner filled
             // up: every pirate lost anywhere on the map came back there and had to sail out
@@ -798,7 +813,7 @@ class GameWorld(
             return
         }
         val replacement = when (defeated.role) {
-            AiShipRole.TRADE -> AiShipFactory.trade(defeated.faction!!, spot.cpy())
+            AiShipRole.TRADE -> return // replaced above
             AiShipRole.MILITARY -> AiShipFactory.military(defeated.faction!!, spot.cpy())
             AiShipRole.PIRATE -> AiShipFactory.pirate(spot.cpy())
         }
@@ -1192,13 +1207,8 @@ class GameWorld(
         val inRaid = raid != null && raid.contains(ship.position)
         if (inRaid) raid!!.marks.add(SinkMark(ship.position.cpy(), ship.role == AiShipRole.PIRATE))
         raid?.release(ship)
-        // Nobody goes on chasing, fleeing from or steering round a ship that is gone: a reference
-        // to it would point at nothing a save could bring back (full save).
-        for (other in aiShips) {
-            if (other.quarry === ship) other.quarry = null
-            if (other.fleeingFrom === ship) other.fleeingFrom = null
-            if (other.avoidedThreat === ship) other.avoidedThreat = null
-        }
+        forget(ship)
+        merchantmen.lost(ship, victor)
         respawnReplacement(ship)
         val where = if (inRaid) " near ${raid!!.label}" else ""
         // Logged, never announced. NPCs fight each other constantly now, and a toast for every
@@ -1206,6 +1216,16 @@ class GameWorld(
         // their business. What happened on the water is told by the water - the sink marks a raid
         // leaves - not by a popup.
         GameLog.log(GameLog.Category.COMBAT, "$victor sank ${ship.displayName}$where")
+    }
+
+    /** Nobody goes on chasing, fleeing from or steering round a ship that is not in the sea any
+     *  more, sunk or in port: a reference to it would point at nothing a save could bring back. */
+    internal fun forget(ship: AiShip) {
+        for (other in aiShips) {
+            if (other.quarry === ship) other.quarry = null
+            if (other.fleeingFrom === ship) other.fleeingFrom = null
+            if (other.avoidedThreat === ship) other.avoidedThreat = null
+        }
     }
 
     private fun endRaid(raid: PirateRaid) {
@@ -1228,8 +1248,35 @@ class GameWorld(
         if (raid.announced) events.toast("Pirate activity near ${raid.label} has subsided.", ToastIcon.Property)
     }
 
+    /** The ports whose news reaches the player as it happens: those less than a minute's sail
+     *  from them or from the ship of one of their captains. */
+    fun portsInReach(): Set<ResolvedPort> {
+        val eyes = player.captains.filter { !it.isIdle }.mapNotNull { fleetShipTransform(it)?.first } + shipPosition
+        return ports.filterTo(HashSet()) { port -> eyes.any { it.dst(port.approachPoint) <= NEWS_REACH } }
+    }
+
+    /**
+     * Lets the world go about its business for [seconds] with nobody watching, so that a new game
+     * opens on markets that trade has been at work on and not on the table's plain numbers.
+     *
+     * Ships and stores only: the calendar stands still, and nothing is announced - no raids, no
+     * sea events. The player should be lying off a port, where nobody will trouble them.
+     */
+    fun liveIn(seconds: Float) {
+        val allowance = routeBudget
+        var left = seconds
+        while (left > 0f) {
+            routeBudget = LIVE_IN_COURSES
+            MarketState.update(LIVE_IN_TICK_SECONDS)
+            updateAiShips(LIVE_IN_TICK_SECONDS)
+            left -= LIVE_IN_TICK_SECONDS
+        }
+        routeBudget = allowance
+    }
+
     fun updateAiShips(delta: Float) {
         updateEncounters(delta)
+        merchantmen.update(delta)
         val myTier = shipTier(player.ship)
         // Started from a different ship each frame. Laying courses is rationed, and the ration is
         // spent in the order ships are visited - so a fixed order means the same unlucky ships at
@@ -1301,6 +1348,9 @@ class GameWorld(
                 Pilot.Step.STALLED -> breakFree(ship)
             }
         }
+        // After the loop, for the same reason the fights are: going into port takes a ship off the
+        // very list being walked.
+        merchantmen.berthArrivals()
         resolveContacts()
         // After everyone has moved, not during: separating mid-loop would push ships that have
         // already had their turn this frame and leave the result dependent on list order.
@@ -1332,7 +1382,9 @@ class GameWorld(
         // The same for a captain lost or recalled since: the chase used to go on after a ghost on
         // the captain's old course (REVIEW.md, finding 32).
         val chased = ship.pursuingCaptain
-        if (ship.isPursuing && chased != null && (chased !in player.captains || chased.isIdle)) {
+        if (ship.isPursuing && chased != null &&
+            (chased !in player.captains || chased.isIdle || chased.isInPort(GameClock.totalGameMinutes))
+        ) {
             abandonPursuit(ship)
             return false
         }
@@ -1348,7 +1400,7 @@ class GameWorld(
                 }
             }
             for (captain in player.captains) {
-                if (captain.isIdle) continue
+                if (captain.isIdle || captain.isInPort(GameClock.totalGameMinutes)) continue
                 val ownedShip = player.ownedShips.find { it.id == captain.shipId } ?: continue
                 if (!isHostile(ship, shipTier(ownedShip.shipType))) continue
                 val pos = fleetShipTransform(captain)?.first ?: continue
@@ -1454,9 +1506,18 @@ class GameWorld(
             // Every loss is replaced, so the fleet is a fixed size. If it is not, a replacement
             // failed to be created somewhere and the seas are quietly emptying - which is
             // precisely the sort of slow drain nobody can spot by eye.
-            if (aiShips.size < EXPECTED_FLEET_SIZE) {
+            for (berth in merchantmen.inPort) {
+                if (berth.secondsLeft < -HARBOUR_OVERSTAY_SECONDS) {
+                    reporter.problem("${berth.ship.displayName}#${berth.ship.id}/cannot-leave") {
+                        "${berth.ship.displayName}#${berth.ship.id} has been ready to leave " +
+                            "${berth.port.port.name} for ${-berth.secondsLeft.toInt()}s and cannot"
+                    }
+                }
+            }
+            val expected = ports.size + MILITARY_SHIPS_PER_FACTION * Faction.entries.size + PIRATE_SHIP_COUNT
+            if (aiShips.size + merchantmen.inPort.size < expected) {
                 reporter.problem("fleet/short") {
-                    "fleet is ${aiShips.size} ships, expected $EXPECTED_FLEET_SIZE " +
+                    "fleet is ${aiShips.size} ships and ${merchantmen.inPort.size} in port, expected $expected " +
                         "(${aiShips.count { it.role == AiShipRole.TRADE }} trade, " +
                         "${aiShips.count { it.role == AiShipRole.MILITARY }} military, " +
                         "${aiShips.count { it.role == AiShipRole.PIRATE }} pirate)"
@@ -1537,7 +1598,7 @@ class GameWorld(
         return "(${state.joinToString(", ")})"
     }
 
-    private fun repairInHomeWaters(ship: AiShip, delta: Float) {
+    internal fun repairInHomeWaters(ship: AiShip, delta: Float) {
         if (ship.currentHull >= ship.maxHull) return
         val sheltered = if (ship.role == AiShipRole.PIRATE) {
             PirateSea.contains(ship.position)
@@ -2226,7 +2287,7 @@ class GameWorld(
                     "Victory! You defeated the ${target.displayName} and claimed ${target.goldReward}g.",
                     ToastIcon.Coin
                 )
-                sinkShip(target, "the player")
+                sinkShip(target, PLAYER_AS_VICTOR)
             }
             CombatOutcome.DEFEAT -> {
                 // Losing a fight is total: the hull, every unit of cargo and every coin aboard
@@ -2298,6 +2359,7 @@ class GameWorld(
                 continue
             }
             if (captain.shelterPort.isNotEmpty()) continue // still en route to shelter
+            if (captain.isInPort(GameClock.totalGameMinutes)) continue
 
             val pos = fleetShipTransform(captain)?.first ?: continue
             if (isNearAnyPort(pos)) continue
@@ -2537,6 +2599,7 @@ class GameWorld(
     /** Making port: the world's half - a passenger bound here is paid off - then the game opens
      *  the port (see [WorldEvents.arrivedAtPort]). */
     fun arriveAtPort(port: ResolvedPort) {
+        tavernTalk.calledAt(port.port.name)
         deliverPassenger(port)
         events.arrivedAtPort(port)
     }
@@ -2616,5 +2679,10 @@ class GameWorld(
             worldMap.isWater(newX, shipPosition.y) -> shipPosition.x = newX
             worldMap.isWater(shipPosition.x, newY) -> shipPosition.y = newY
         }
+    }
+
+    companion object {
+        /** Who sank a ship when it was the player - see [sinkShip]. */
+        const val PLAYER_AS_VICTOR = "the player"
     }
 }

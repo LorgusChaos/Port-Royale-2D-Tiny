@@ -5,6 +5,7 @@ import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Captain
+import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
 
@@ -176,6 +177,17 @@ class AiShip(
      * way for a quarter of a second. See PortRoyaleGame.breakFree.
      */
     var destination: Vector2? = null
+
+    /**
+     * What a trader has aboard, and the port it is to land it at, by name; "" for a trader with no
+     * voyage in hand yet. Nobody else uses either.
+     *
+     * The port is kept apart from [destination] because a trader sails to other places than the one
+     * it is bound for: a pirate sends it running to the nearest harbour, or round the long way. Its
+     * cargo is still for the same port when that is over.
+     */
+    var hold: Good? = null
+    var boundFor: String = ""
 
     /**
      * Courses laid for this hull since the watchdog last looked.

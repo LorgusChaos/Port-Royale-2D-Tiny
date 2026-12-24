@@ -64,6 +64,8 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
     // and reused rather than re-wrapped every refresh().
     private val surplusDrawable = TextureRegionDrawable(TextureRegion(IconFactory.surplusFrame))
     private val shortageDrawable = TextureRegionDrawable(TextureRegion(IconFactory.shortageFrame))
+    private val surplusBoldDrawable = TextureRegionDrawable(TextureRegion(IconFactory.surplusFrameBold))
+    private val shortageBoldDrawable = TextureRegionDrawable(TextureRegion(IconFactory.shortageFrameBold))
 
     init {
         stage.addActor(frame.group)
@@ -213,9 +215,11 @@ class MarketUI(private val player: Player, private val onBack: () -> Unit) {
             sellPriceLabels.getValue(good).setText(sellPrice(good).toString())
             val held = player.cargo[good] ?: 0
             holdLabels.getValue(good).setText("x$held")
+            // Bold as on the map: the store is nearly bursting with it, or all but out of it.
+            val bold = MarketState.signs.isBold(currentPort, good)
             notabilityFrames.getValue(good).drawable = when (MarketState.notability(currentPort, good)) {
-                true -> surplusDrawable
-                false -> shortageDrawable
+                true -> if (bold) surplusBoldDrawable else surplusDrawable
+                false -> if (bold) shortageBoldDrawable else shortageDrawable
                 null -> null
             }
         }

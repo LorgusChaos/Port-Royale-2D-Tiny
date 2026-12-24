@@ -4,6 +4,7 @@ import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.factions.buyPriceMultiplier
 import com.portroyale.tiny.factions.sellPriceMultiplier
 import com.portroyale.tiny.world.GameClock
+import com.portroyale.tiny.world.PortStay
 import com.portroyale.tiny.world.Ports
 
 private const val MAINTENANCE_FOULING_THRESHOLD = 0.5f
@@ -145,7 +146,11 @@ object FleetSimulation {
             val ship = player.ownedShips.find { it.id == captain.shipId } ?: continue
             resolveArrival(player, captain, ship)
             performMaintenance(player, ship)
-            departFor(captain, ship, currentGameMinutes, distanceBetween)
+            // In port for as long as any trader would be: the next leg begins when that is over.
+            // It costs next to nothing in earnings - what limits a route is how fast the prices at
+            // its two ends recover, not how fast the ship gets there.
+            val stay = GameClock.realSecondsToGameMinutes(PortStay.roll())
+            departFor(captain, ship, currentGameMinutes + stay, distanceBetween)
         }
     }
 
@@ -195,7 +200,8 @@ object FleetSimulation {
         captain.arrivesAtGameMinutes = currentGameMinutes + captain.legDurationGameMinutes
     }
 
-    /** Starts the next leg (toward whichever port [Captain.headingToB] now points at), stamping
+    /** Starts the next leg at [currentGameMinutes], or at a moment still to come for a ship with
+     *  business in port first (toward whichever port [Captain.headingToB] now points at), stamping
      *  how long it will really take given this ship's OWN current speed (fouling and sail
      *  upgrades included - see OwnedShip.effectiveSpeed) and the actual sea distance - not a flat
      *  duration, so a Sloop and a Galleon (or a fouled hull overdue for a scrub) visibly move at

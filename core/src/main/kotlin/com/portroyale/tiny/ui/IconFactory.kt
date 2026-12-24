@@ -15,6 +15,9 @@ import com.portroyale.tiny.world.ToastIcon
  *  for the lifetime of the app, same lazy-singleton pattern as AudioManager. */
 object IconFactory {
     private const val SIZE = 64
+    /** Twice the ordinary frame. It is drawn that much larger too, so it grows outwards and the
+     *  picture inside keeps its room. */
+    private const val BOLD_FRAME = 14
     private val OUTLINE_COLOR = Color.valueOf("1A120A")
 
     val market: Texture by lazy { buildArtIcon("sprites/icons/market.png") }
@@ -25,9 +28,12 @@ object IconFactory {
      *  because a whole harbour town reads at a glance where an abstract marker does not. */
     val port: Texture by lazy { buildArtIcon("sprites/icons/port_town.png") }
     /** Drawn behind a good icon on the map to flag it as notably cheap (surplus) or notably
-     *  expensive (shortage) at that port - see MarketState.notableGoods. */
+     *  expensive (shortage) at that port - see MarketState.notability. The bold ones say the
+     *  town's store is nearly full, or nearly empty - see MarketSigns. */
     val surplusFrame: Texture by lazy { buildFrameIcon(Color.valueOf("3E8E41")) }
     val shortageFrame: Texture by lazy { buildFrameIcon(Color.valueOf("A61C1C")) }
+    val surplusFrameBold: Texture by lazy { buildFrameIcon(Color.valueOf("3E8E41"), BOLD_FRAME) }
+    val shortageFrameBold: Texture by lazy { buildFrameIcon(Color.valueOf("A61C1C"), BOLD_FRAME) }
     /** Soft, smoothly-filtered glow marking the port the player's ship is currently docked at -
      *  deliberately not run through [finish]'s pixel-art outline, since a glow should be soft. */
     val dockedGlow: Texture by lazy { buildGlowIcon() }
@@ -65,6 +71,7 @@ object IconFactory {
         ToastIcon.Castaway -> castaway
         ToastIcon.Debt -> debt
         ToastIcon.Property -> property
+        ToastIcon.Warehouse -> warehouse
         is ToastIcon.Cargo -> iconFor(icon.good)
     }
 
@@ -81,6 +88,8 @@ object IconFactory {
         port.dispose()
         surplusFrame.dispose()
         shortageFrame.dispose()
+        surplusFrameBold.dispose()
+        shortageFrameBold.dispose()
         dockedGlow.dispose()
         coin.dispose()
         cargo.dispose()
@@ -180,9 +189,8 @@ object IconFactory {
 
     /** A hollow colored square ring - a good icon is drawn on top of this (smaller, centered)
      *  wherever it's shown as notably cheap/expensive on the map. */
-    private fun buildFrameIcon(color: Color): Texture {
+    private fun buildFrameIcon(color: Color, thickness: Int = 8): Texture {
         val pm = blank()
-        val thickness = 8
         pm.setColor(color)
         pm.fillRectangle(0, 0, SIZE, thickness)
         pm.fillRectangle(0, SIZE - thickness, SIZE, thickness)

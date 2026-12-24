@@ -39,7 +39,7 @@ class GameWorldNewWorldTest {
 
         private const val SEED = 59L
         private const val TICK = 0.25f
-        private val EXPECTED_FLEET = (TRADE_SHIPS_PER_FACTION + MILITARY_SHIPS_PER_FACTION) * 4 + PIRATE_SHIP_COUNT
+        private val EXPECTED_FLEET = Ports.ALL.size + MILITARY_SHIPS_PER_FACTION * 4 + PIRATE_SHIP_COUNT
     }
 
     private object Silent : WorldEvents {
