@@ -211,6 +211,157 @@ class GameWorldPlayerShipTest {
         assertNull(world.huntedShip, "still hunting a ship that is no longer at sea")
     }
 
+    /** A merchantman at [at] that goes nowhere unless a test moves it, and the player after it. */
+    private fun hunted(at: Vector2): AiShip {
+        val prey = AiShip(
+            role = AiShipRole.TRADE, faction = Faction.SPAIN, spritePath = "t.png", tint = Color.WHITE,
+            speed = 10f, maxHull = 100, minDamage = 0, maxDamage = 0, goldReward = 100, tier = 1, position = at.cpy()
+        )
+        world.aiShips += prey
+        world.huntShip(prey)
+        return prey
+    }
+
+    @Test
+    fun `a hunt goes round the land in the way and is never held against a shore`() {
+        // One side of Jamaica and the other. The author's ship stood like this off the east cape of
+        // Hispaniola, bow on to a pirate behind it, and would have stood there for good.
+        val north = Vector2(2110f, 1330f)
+        val south = Vector2(2110f, 1160f)
+        assertTrue(worldMap.isWater(north.x, north.y) && worldMap.isWater(south.x, south.y))
+        assertTrue(!worldMap.openRun(north, south, inshore = true), "there is no land between them")
+        world.shipPosition.set(north)
+        val prey = hunted(south)
+
+        var t = 0f
+        var still = 0f
+        while (world.shipPosition.dst(prey.position) >= Encounters.CONTACT_RADIUS && t < 120f) {
+            val before = world.shipPosition.cpy()
+            world.updateShipHunt(TICK)
+            t += TICK
+            still = if (world.shipPosition.dst(before) < 0.1f) still + TICK else 0f
+            assertTrue(still < 0.5f, "held against the shore at ${world.shipPosition} after ${t}s")
+        }
+
+        assertTrue(world.shipPosition.dst(prey.position) < Encounters.CONTACT_RADIUS, "not there in two minutes")
+        assertTrue(events.toasts.isEmpty())
+    }
+
+    @Test
+    fun `a ship that draws out of sight and stays there has got away, and the player is told`() {
+        // The Atlantic north of the islands: a thousand units with nothing in them.
+        world.shipPosition.set(2800f, 2300f)
+        val prey = hunted(Vector2(3000f, 2300f))
+        assertTrue(worldMap.openRun(world.shipPosition, Vector2(3950f, 2300f)))
+
+        var t = 0f
+        var lostAt = 0f
+        while (world.huntedShip != null && t < 200f) {
+            prey.position.add((player.effectiveSpeed + 6f) * TICK, 0f)
+            world.updateShipHunt(TICK)
+            t += TICK
+            if (lostAt == 0f && prey.position.dst(world.shipPosition) > 288f) lostAt = t
+        }
+
+        assertNull(world.huntedShip, "still after a ship it will never see again")
+        assertEquals(30f, t - lostAt, 1.5f)
+        assertEquals(1, events.toasts.size)
+        assertTrue("got away" in events.toasts.single().first, events.toasts.toString())
+        val here = world.shipPosition.cpy()
+        world.updateShipHunt(TICK)
+        assertEquals(here, world.shipPosition, "sailing on after nobody")
+    }
+
+    @Test
+    fun `a sail at the other end of the sea may be hunted for as long as the player gains on it`() {
+        world.shipPosition.set(port("Havana").approachPoint)
+        val prey = hunted(waterAround(port("Bridgetown").approachPoint, 120f))
+
+        var t = 0f
+        while (world.huntedShip != null && world.shipPosition.dst(prey.position) >= Encounters.CONTACT_RADIUS && t < 600f) {
+            world.updateShipHunt(TICK)
+            t += TICK
+        }
+
+        assertTrue(events.toasts.isEmpty(), "given up on the way: ${events.toasts}")
+        assertTrue(world.shipPosition.dst(prey.position) < Encounters.CONTACT_RADIUS, "not there in ten minutes")
+    }
+
+    @Test
+    fun `a hunted ship that is sunk by another, or gets into port, ends the hunt with a word of it`() {
+        GameRandom.withSeed(SEED) {
+            world.shipPosition.set(openSea)
+            world.sinkShip(hunted(openSea.cpy().add(100f, 0f)), "England Warship")
+            assertNull(world.huntedShip)
+            assertEquals("The Spain Trader you were after is sunk: England Warship got to it first.", events.toasts.single().first)
+
+            events.toasts.clear()
+            val prey = hunted(port("Havana").approachPoint)
+            prey.boundFor = "Havana"
+            world.routeBudget = 6
+            world.updateAiShips(TICK)
+            assertNull(world.huntedShip)
+            assertEquals("The Spain Trader you were after has got into Havana and is safe there.", events.toasts.single().first)
+        }
+    }
+
+    @Test
+    fun `a pirate running from the player does not run up against the end of the world`() {
+        GameRandom.withSeed(SEED) {
+            player.loadState(player.gold, com.portroyale.tiny.ships.ShipTypes.GALLEON, emptyMap())
+            val pirate = AiShipFactory.pirate(Vector2(3500f, 2000f))
+            world.aiShips += AiShip(
+                role = AiShipRole.PIRATE, faction = null, spritePath = pirate.spritePath, tint = Color.WHITE,
+                speed = 12f, maxHull = 100, minDamage = 1, maxDamage = 2, goldReward = 1, tier = 2, position = pirate.position.cpy()
+            ).also { it.anchor = it.position.cpy() }
+            val runner = world.aiShips.single()
+
+            var t = 0f
+            var furthest = 0f
+            while (t < 240f) {
+                // Always the same way off its stern, however it runs.
+                world.shipPosition.set(runner.position.x - 120f, runner.position.y)
+                world.routeBudget = 6
+                world.updateAiShips(TICK)
+                t += TICK
+                furthest = maxOf(furthest, runner.position.x)
+            }
+
+            assertTrue(furthest > 3600f, "it never ran: $furthest")
+            assertTrue(furthest < MapProjection.MAP_WIDTH - 120f, "it ran up against the edge of the chart: $furthest")
+        }
+    }
+
+    // --- out of an old save ------------------------------------------------------------------
+
+    @Test
+    fun `a ship saved on what is land by today's chart is put on the water nearest to it`() {
+        val ashore = ports.first { !worldMap.isWater(it.worldPos.x, it.worldPos.y) }
+        world.placePlayer(ashore.worldPos.x, ashore.worldPos.y)
+        assertTrue(worldMap.isWater(world.shipPosition.x, world.shipPosition.y))
+        assertTrue(world.shipPosition.dst(ashore.worldPos) < 60f, "put to sea ${world.shipPosition.dst(ashore.worldPos)} off")
+        assertTrue(world.setCourse(openSea, null), "and cannot leave")
+
+        world.placePlayer(openSea.x + 3f, openSea.y - 2f)
+        assertEquals(Vector2(openSea.x + 3f, openSea.y - 2f), world.shipPosition, "moved for nothing")
+    }
+
+    @Test
+    fun `a course laid on an older chart, over what is land now, is laid again`() {
+        val haven = port("Port Royal")
+        world.shipPosition.set(Vector2(2110f, 1330f))
+        assertTrue(world.setCourse(haven.approachPoint, haven))
+        val sound = world.path
+        world.mendCourse()
+        assertSame(sound, world.path, "a course with nothing wrong with it was laid again")
+
+        world.path = listOf(Vector2(2110f, 1330f), haven.approachPoint.cpy())
+        world.pathIndex = 0
+        world.mendCourse()
+        autopilot(200f)
+        assertSame(haven, events.arrivals.single())
+    }
+
     // --- a long frame is a long way, not a jump (REVIEW.md, finding 15) ---
 
     @Test

@@ -16,8 +16,9 @@ data class GridPos(val gx: Int, val gy: Int)
  * be put and could never leave.
  *
  * Separating the two fixes that at the root and frees the artwork besides: the painted map can be
- * anything at all, because nothing in the game asks it where the water is. The mask is generated
- * once, verified (every port reachable, no landlocked pockets) and shipped alongside.
+ * anything at all, because nothing in the game asks it where the water is. The mask is made from it
+ * by tools/art/land_mask.py, a block of the mask to a cell of this grid, and checked against it
+ * (LandMaskTest): where the two disagreed, ships sailed over the beach.
  *
  * World units need not equal mask pixels 1:1 - pixelScaleX/Y convert a world coordinate to the
  * right sample either way.
@@ -369,6 +370,11 @@ class WorldMap(
         return kept
     }
 
+    /** Whether a ship can make straight from [from] to [to]: over water all the way, with a berth
+     *  off every shore - or, [inshore], over any water there is. */
+    fun openRun(from: Vector2, to: Vector2, inshore: Boolean = false): Boolean =
+        clearRun(from, to, null, 0f, if (inshore) 1 else SHORTCUT_BERTH_CELLS)
+
     /**
      * True when a hull can sail the straight line from [from] to [to] and keep a berth off the
      * shore the whole way.
@@ -383,7 +389,8 @@ class WorldMap(
         from: Vector2,
         to: Vector2,
         avoid: Vector2?,
-        avoidRadiusWorld: Float
+        avoidRadiusWorld: Float,
+        berthCells: Int = SHORTCUT_BERTH_CELLS
     ): Boolean {
         val dx = to.x - from.x
         val dy = to.y - from.y
@@ -396,7 +403,7 @@ class WorldMap(
             val gx = ((from.x + dx * along) / cellSize).toInt()
             val gy = ((from.y + dy * along) / cellSize).toInt()
             if (!isWalkableCell(gx, gy)) return false
-            if (clearanceAt(gx, gy) < SHORTCUT_BERTH_CELLS) return false
+            if (clearanceAt(gx, gy) < berthCells) return false
             // The search was told to treat a circle of sea as impassable - a captain steering
             // round a pirate. A shortcut that ignores it would straighten the detour back
             // through the very danger it was laid to avoid, which is worse than no detour at

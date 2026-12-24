@@ -74,8 +74,8 @@ way.
 One to a port, 28 in all, each at home there. A trader carries one good from where it is cheap to
 where it is dear, picking among its four best ventures, and mostly between ports of its own flag.
 At a port it goes in and is gone for 15 to 45 seconds, then comes out with another cargo. One that is
-chased goes into any harbour and comes out with the cargo it had. One that is sunk is a cargo that
-never arrives.
+chased goes into any harbour without pirates lying off it, and comes out with the cargo it had. One
+that is sunk is a cargo that never arrives.
 
 **Taverns** tell of it when asked: up to three things, true when they were heard — first what the
 pirates are about, then the emptiest store on the whole sea, then shortages, gluts, bad years and lost

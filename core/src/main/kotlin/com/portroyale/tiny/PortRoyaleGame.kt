@@ -126,7 +126,7 @@ private const val DOCKED_GLOW_PULSE_SPEED = 2.4f // radians/sec - a full pulse c
 private const val PORT_CLICK_RADIUS = 45f
 // Deliberately much smaller than PORT_CLICK_RADIUS - a click has to land almost exactly on a
 // ship to start a chase, so plotting a normal course near a passing ship doesn't accidentally
-// hijack the click into hunt mode (which chases in a straight line with no obstacle avoidance).
+// hijack the click into hunt mode.
 private const val SHIP_HUNT_CLICK_RADIUS = 3f
 // A fleet ship is the player's own property, a deliberate click target rather than something
 // that needs protecting from accidental hijack the way SHIP_HUNT_CLICK_RADIUS does - larger than
@@ -134,6 +134,13 @@ private const val SHIP_HUNT_CLICK_RADIUS = 3f
 private const val FLEET_SHIP_CLICK_RADIUS = 8f
 private const val FLEET_SHIP_SPRITE_SCALE = 0.8f
 private const val BASE_SHIP_SPRITE_WIDTH = 13f
+/** The ship2_* art's bow points toward the TOP of the source image (unlike the old Kenney set, which
+ *  was bow-down) - heading 0 (facing +X/east) needs -90. */
+private const val AI_SPRITE_TURN = -90f
+/** The ring round the ship the player is after: clear of her bow and stern, and never too small to
+ *  be found on a chart zoomed right out. */
+private const val HUNT_RING_SIZE = 40f
+private const val HUNT_RING_MIN_PX = 40f
 /** How wide a harbour town is drawn on the map, in world units. Wider than the old marker's 26:
  *  a painted town needs the room to be recognisable, where a stone tower silhouette did not. */
 private const val PORT_ICON_WIDTH = 44f
@@ -253,7 +260,7 @@ class PortRoyaleGame(
         override fun startCombat(ship: AiShip) = startAiCombat(ship)
         override fun arrivedAtPort(port: ResolvedPort) = enterPort(port)
         override fun shipEnteredPort(ship: AiShip, port: ResolvedPort) = harbourSights.goesIn(
-            ship.spritePath, BASE_SHIP_SPRITE_WIDTH, ship.position, port.worldPos, ship.headingDeg - 90f
+            ship, ship.spritePath, BASE_SHIP_SPRITE_WIDTH, ship.position, port.worldPos, ship.headingDeg, AI_SPRITE_TURN
         )
         override fun shipLeftPort(ship: AiShip) = harbourSights.comesOut(ship)
         override fun cargoLanded(port: ResolvedPort, good: Good) = harbourSights.lands(port, good)
@@ -1018,8 +1025,10 @@ class PortRoyaleGame(
         Gdx.input.inputProcessor = withToastInput(fleetDockUI.stage)
     }
 
-    /** The tavern's news of the rest of the sea, in the ordinary message window. */
+    /** The tavern's news of the rest of the sea, in the ordinary message window. One window however
+     *  often the button is pressed: it can still be reached under an open message. */
     private fun askAround(port: String) {
+        if (eventToastUI.isShowing) return
         val news = world.tavernTalk.tell(port)
         eventToastUI.show(
             if (news.isEmpty()) "Nobody here has heard anything worth telling." else news.joinToString("\n\n"),
@@ -1286,7 +1295,7 @@ class PortRoyaleGame(
         player.captains.clear()
         player.captains.addAll(SaveManager.resolveCaptains(data))
         newWorld(populated = false)
-        world.shipPosition.set(data.shipX, data.shipY)
+        world.placePlayer(data.shipX, data.shipY)
         SaveManager.resolvePassenger(data.passengerPort, resolvedPorts.map { it.port.name })?.let { name ->
             world.passengerDestination = resolvedPorts.first { it.port.name == name }
         }
@@ -1817,7 +1826,10 @@ class PortRoyaleGame(
      *  than just another AI ship. */
     private fun drawFleetShips() {
         for (captain in player.captains) {
-            if (captain.isIdle) continue
+            if (captain.isIdle) {
+                harbourSights.forget(captain)
+                continue
+            }
             val ownedShip = player.ownedShips.find { it.id == captain.shipId } ?: continue
             val (pos, heading) = world.fleetShipTransform(captain) ?: continue
 
@@ -1825,11 +1837,11 @@ class PortRoyaleGame(
             val width = BASE_SHIP_SPRITE_WIDTH * ownedShip.shipType.spriteScale * FLEET_SHIP_SPRITE_SCALE
             val height = width * (texture.height.toFloat() / texture.width.toFloat())
             // Under the same roof as every other trader: into port, out of sight, and out again.
-            val inPort = captain.isInPort(GameClock.totalGameMinutes)
+            val inPort = captain.isInPort(GameClock.totalGameMinutes) || world.isMakingPort(captain)
             val town = resolvedPorts.minByOrNull { it.approachPoint.dst(pos) }?.worldPos ?: pos
             harbourSights.watch(
                 captain, inPort, ownedShip.shipType.spritePath, width, pos, town,
-                heading - 90f + ownedShip.shipType.spriteRotationDeg
+                heading, ownedShip.shipType.spriteRotationDeg - 90f
             )
             if (inPort) continue
             batch.color = Color(1f, 1f, 1f, harbourSights.alphaOf(captain))
@@ -1855,7 +1867,16 @@ class PortRoyaleGame(
         }
     }
 
+    /** Marks the ship the player is after, under her hull. It goes when the hunt does: she has been
+     *  caught, or sunk, or has got into port (see [GameWorld.updateShipHunt]). */
+    private fun drawHuntRing() {
+        val prey = world.huntedShip?.takeIf { it in world.aiShips } ?: return
+        val size = maxOf(HUNT_RING_SIZE, HUNT_RING_MIN_PX * worldUnitsPerScreenPixel())
+        batch.draw(IconFactory.huntRing, prey.position.x - size / 2f, prey.position.y - size / 2f, size, size)
+    }
+
     private fun drawAiShips() {
+        drawHuntRing()
         for (ship in world.aiShips) {
             val texture = ShipArt.texture(ship.spritePath)
             val width = BASE_SHIP_SPRITE_WIDTH
@@ -1868,9 +1889,7 @@ class PortRoyaleGame(
                 width / 2f, height / 2f,
                 width, height,
                 1f, 1f,
-                // The ship2_* art's bow points toward the TOP of the source image (unlike the
-                // old Kenney set, which was bow-down) - heading 0 (facing +X/east) needs -90.
-                ship.headingDeg - 90f,
+                ship.headingDeg + AI_SPRITE_TURN,
                 0, 0, texture.width, texture.height,
                 false, false
             )

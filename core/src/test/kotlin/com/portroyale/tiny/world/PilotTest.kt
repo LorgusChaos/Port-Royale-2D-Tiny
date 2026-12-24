@@ -399,22 +399,25 @@ class PilotTest {
         }
     }
 
-    /** A berth a ship was found pinned in, and the way her bow was pointing. */
-    private class HarbourCorner(val port: String, val berth: Vector2, val heading: Float)
+    /** A berth hard under the land, where the way out leads round it. */
+    private class HarbourCorner(val port: String, val berth: Vector2)
 
     /**
      * Where the real world pinned its ships, taken from a measurement rather than invented.
      *
      * Fifty hours of the sea were sailed with no window and no player (2026-12-23). By the tenth
-     * hour two merchantmen in five were caught, nearly all of them in one of these five corners,
-     * rocking a unit or two in front of a waypoint they could never reach.
+     * hour two merchantmen in five were caught, nearly all of them in a corner of one of these five
+     * harbours, rocking a unit or two in front of a waypoint they could never reach. The chart has
+     * been made anew since, from the painted map, and the corners have moved with the coast: these
+     * are the ones where the most courses out lead round land closer than a hull can turn.
      */
     private val harbourCorners = listOf(
-        HarbourCorner("Providencia", Vector2(1729.99f, 739.77f), -10f),
-        HarbourCorner("Tucacas", Vector2(3001.32f, 489.25f), 88f),
-        HarbourCorner("Port Royal", Vector2(2179.88f, 1239.62f), -4f),
-        HarbourCorner("Basse-Terre", Vector2(3649.86f, 1070.01f), -94f),
-        HarbourCorner("Nassau", Vector2(2040.10f, 1990.92f), 174f)
+        HarbourCorner("Providencia", Vector2(1709.3f, 760.7f)),
+        HarbourCorner("Tucacas", Vector2(2990.7f, 530.7f)),
+        HarbourCorner("Port Royal", Vector2(2210.7f, 1260.7f)),
+        HarbourCorner("Basse-Terre", Vector2(3679.3f, 1040.7f)),
+        HarbourCorner("Nassau", Vector2(2040.10f, 1990.92f)),
+        HarbourCorner("Nassau", Vector2(2080.7f, 1900.7f))
     )
 
     @Test
@@ -431,10 +434,10 @@ class PilotTest {
             for (port in Ports.ALL) {
                 val route = worldMap.findPath(corner.berth, approach(port.name)) ?: continue
                 for (shipType in ShipTypes.ALL) {
-                    for (delta in listOf(1f / 60f, 0.1f, 1f)) {
+                    for ((delta, bow) in listOf(1f / 60f to 0f, 0.1f to 90f, 0.1f to 180f, 1f to 270f)) {
                         val hull = TestHull(shipType.speed, shipType.baseManeuverability, corner.berth)
                         hull.path = route
-                        hull.headingDeg = corner.heading
+                        hull.headingDeg = bow
                         assertTrue(
                             clearsHarbour(hull, corner.berth, delta),
                             "${shipType.name} bound from ${corner.port} for ${port.name} was still at " +
@@ -531,15 +534,16 @@ class PilotTest {
         // squadron again, is given one every half second to second and a half, and each begins at
         // the middle of the cell the hull is lying in. These hulls lay in the corner of theirs,
         // hard under the shore, and every new course sent them back to the middle of it: seven out
-        // of sixty thousand voyages from random spots along the coast, and all seven for good.
+        // of sixty thousand voyages from random spots along the coast, and all seven for good. Moved
+        // with the coast when the chart was made anew, each to the same sort of corner next to it.
         val berths = listOf(
-            ShoreBerth(ShipTypes.GALLEON, Vector2(725.907f, 1296.625f), 272.7f, Vector2(315f, 1325f)),
-            ShoreBerth(ShipTypes.GALLEON, Vector2(2060.995f, 2141.737f), 138.5f, Vector2(2085f, 1815f)),
-            ShoreBerth(ShipTypes.BRIGANTINE, Vector2(3402.565f, 523.353f), 229.5f, Vector2(3765f, 295f)),
-            ShoreBerth(ShipTypes.GALLEON, Vector2(711.212f, 2434.221f), 151.8f, Vector2(895f, 2405f)),
-            ShoreBerth(ShipTypes.BARQUE, Vector2(2905.653f, 1355.432f), 255.5f, Vector2(2845f, 1385f)),
-            ShoreBerth(ShipTypes.GALLEON, Vector2(3687.219f, 731.735f), 312.6f, Vector2(3705f, 855f)),
-            ShoreBerth(ShipTypes.GALLEON, Vector2(1129.926f, 1019.660f), 276.3f, Vector2(1255f, 1045f))
+            ShoreBerth(ShipTypes.GALLEON, Vector2(690.7f, 1320.7f), 272.7f, Vector2(315f, 1335f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(2050.7f, 2150.7f), 138.5f, Vector2(2075f, 1805f)),
+            ShoreBerth(ShipTypes.BRIGANTINE, Vector2(3390.7f, 530.7f), 229.5f, Vector2(3765f, 295f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(720.7f, 2429.3f), 151.8f, Vector2(895f, 2405f)),
+            ShoreBerth(ShipTypes.BARQUE, Vector2(2910.7f, 1360.7f), 255.5f, Vector2(2855f, 1395f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(3679.3f, 720.7f), 312.6f, Vector2(3705f, 855f)),
+            ShoreBerth(ShipTypes.GALLEON, Vector2(1120.7f, 1020.7f), 276.3f, Vector2(1255f, 1045f))
         )
         for (lying in berths) {
             for (courseEvery in listOf(0.5f, 1f, 1.5f)) {

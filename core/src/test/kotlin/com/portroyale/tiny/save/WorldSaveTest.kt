@@ -127,6 +127,7 @@ class WorldSaveTest {
         world.raids.navalEscalation[Faction.SPAIN] = 2
         assertTrue(world.setCourse(port("Havana").approachPoint, port("Havana")))
         world.huntedShip = s[9]
+        world.huntLostFor = 12f
         world.fleetShipTransform(captain)
         val drawn = world.fleetPaths.getValue(captain)
         world.fleetPaths[captain] = FleetPathEntry(drawn.origin, drawn.dest, drawn.path, s[10])
@@ -303,6 +304,7 @@ class WorldSaveTest {
             assertSame(port("Havana"), back.destinationPort)
             assertEquals(world.shipHeadingDeg, back.shipHeadingDeg)
             assertEquals(world.huntedShip?.id, back.huntedShip?.id)
+            assertEquals(12f, back.huntLostFor)
             val detour = assertNotNull(back.fleetPaths[captain], "the captain's course was lost")
             assertEquals(world.fleetPaths.getValue(captain).path, detour.path)
             assertEquals(world.aiShips[10].id, detour.avoidedThreat?.id)
@@ -313,12 +315,18 @@ class WorldSaveTest {
     @Test
     fun `the loaded world carries on exactly as the saved one would have`() {
         GameRandom.withSeed(SEED) {
+            MarketState.openForTrade()
             val world = busyWorld()
             val back = roundTrip(world)
             val idsFrom = AiShip.nextId
+            // The markets are one for both worlds, and a trader that puts to sea moves them.
+            val stores = MarketState.snapshot()
+            val demand = MarketState.demandSnapshot()
+            val swings = MarketState.swingSnapshot()
 
             GameRandom.withSeed(SEED + 1) { step(world, 40) }
             AiShip.nextId = idsFrom
+            MarketState.restore(stores, demand, swings)
             GameRandom.withSeed(SEED + 1) { step(back, 40) }
 
             val diff = differences(world.aiShips, back.aiShips)
@@ -388,6 +396,71 @@ class WorldSaveTest {
             assertEquals(1f, back.raids.daring)
             assertNull(back.raids.latest)
             assertEquals(1f, back.merchantmen.bustle(port("Havana")))
+        }
+    }
+
+    @Test
+    fun `the clock of a hunt that is losing its prey goes on where it was`() {
+        GameRandom.withSeed(SEED) {
+            val world = GameWorld(worldMap, ports, player, Silent)
+            world.shipPosition.set(port("Port Royal").approachPoint)
+            world.spawnAiShips()
+            val prey = world.aiShips.maxBy { it.position.dst(world.shipPosition) }
+            world.huntShip(prey)
+            repeat(3) { world.updateShipHunt(TICK) }
+            // Out of sight, and the player's ship held where it is: nothing is gained.
+            player.condition.fouling = 1f
+            val here = world.shipPosition.cpy()
+            repeat(20) { world.updateShipHunt(TICK); world.shipPosition.set(here) }
+            assertTrue(world.huntLostFor > 4f, "the clock never ran: ${world.huntLostFor}")
+
+            val back = roundTrip(world)
+            for (w in listOf(world, back)) w.updateShipHunt(TICK)
+
+            assertEquals(world.huntLostFor, back.huntLostFor, 0.001f)
+        }
+    }
+
+    @Test
+    fun `a captain's course that leads over what is land now is laid again, from where the ship is`() {
+        GameRandom.withSeed(SEED) {
+            val world = busyWorld()
+            val drawn = world.fleetPaths.getValue(captain)
+            val straight = listOf(drawn.path.first(), drawn.path.last()) // over the land between the two
+            world.fleetPaths[captain] = FleetPathEntry(drawn.origin, drawn.dest, straight, null)
+            // A little way out of Havana, which on that line is still over Cuba.
+            GameClock.restore(captain.arrivesAtGameMinutes - captain.legDurationGameMinutes * 0.97f)
+            val before = world.fleetShipTransform(captain)!!.first
+            assertFalse(worldMap.openRun(straight[0], straight[1], inshore = true), "there is no land between them")
+
+            val back = roundTrip(world)
+
+            val course = back.fleetPaths.getValue(captain).path
+            assertTrue(course.size > 3, "it was not laid again")
+            // Behind the ship lies what she has sailed; from the first point after her it is sea all the way.
+            val ahead = course.drop(2)
+            assertTrue(ahead.zipWithNext().all { (a, b) -> worldMap.openRun(a, b, inshore = true) }, "and still leads over land")
+            assertEquals(port(drawn.dest).approachPoint, course.last())
+            assertTrue(course[1].dst(before) < 1f, "laid from ${course[1]}, and the ship was at $before")
+        }
+    }
+
+    @Test
+    fun `a siege saved with an older chart is off the harbour where the harbour is now`() {
+        GameRandom.withSeed(SEED) {
+            val town = ports.first { !worldMap.isWater(it.worldPos.x, it.worldPos.y) }
+            val world = GameWorld(worldMap, ports, player, Silent)
+            world.shipPosition.set(port("Port Royal").approachPoint)
+            world.spawnAiShips()
+            world.raids.besiege(town)
+            val old = WorldSave.capture(world, player)
+            old.raid.centre = floatArrayOf(town.worldPos.x, town.worldPos.y) // dry land
+
+            val back = GameWorld(worldMap, ports, player, Silent)
+            back.shipPosition.set(world.shipPosition)
+            assertTrue(WorldSave.restore(old, back, player))
+
+            assertEquals(town.approachPoint, back.raids.active?.centre)
         }
     }
 

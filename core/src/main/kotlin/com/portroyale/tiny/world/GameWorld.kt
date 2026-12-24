@@ -127,6 +127,9 @@ private const val THREAT_AVOID_RADIUS = 140f
  *  degrees off straight away. */
 private const val FLIGHT_CLEARANCE = 360f
 private val FLIGHT_BEARINGS = floatArrayOf(0f, 30f, -30f, 60f, -60f, 90f, -90f, 120f, -120f)
+/** How near the edge of the chart it will go to get there. It does not run up against the end of the
+ *  world, where it could only crawl along the border with the player close behind. */
+private const val FLIGHT_EDGE_BERTH = 150f
 /** How far round a bearing's mark to look for water: a little way, or it would be another bearing. */
 private const val FLIGHT_WATER_SEARCH_CELLS = 6
 private const val FLIGHT_COURSES_PER_TICK = 2
@@ -187,6 +190,14 @@ private const val PURSUIT_GIVE_UP_MULTIPLIER = 1.5f
 private const val FLEET_DETOUR_AVOID_RADIUS = 100f
 
 private const val ARRIVE_THRESHOLD = 14f
+/** How far off its harbour a captain's ship is seen to turn in: as far as a trader fetches up. */
+private const val MAKING_PORT_RANGE = 22f
+/** This near a hunted ship the player's goes straight for her over any water, shoals and all. */
+private const val HUNT_CLOSE_RANGE = 60f
+/** How far off she is out of sight: where the hunters of the world lose theirs too. */
+private const val HUNT_SIGHT = Encounters.SIGHT_RADIUS * Encounters.GIVE_UP_MULTIPLIER
+/** How long she may stay out of sight, with the player no nearer to her, before she has got away. */
+private const val HUNT_LOST_SECONDS = 30f
 /** Game minutes a captain waits in a shelter port before sailing on regardless (REVIEW.md, finding 31). */
 const val SHELTER_MAX_GAME_MINUTES = 60f
 /** Longest single move of the player's ship before water is checked again: half a map cell. */
@@ -248,7 +259,14 @@ class GameWorld(
     val raids = Raids(this, events)
     /** What the taverns have to say of the rest of the sea. */
     val tavernTalk = TavernTalk(this)
+    /** The ship the player is after - see [updateShipHunt]. */
     var huntedShip: AiShip? = null
+    /** How long, in world seconds, she has been out of sight and the player no nearer to her. */
+    var huntLostFor = 0f
+    /** How far there was to go when the hunt last gained ground on her, or lost it. */
+    var huntMark = Float.MAX_VALUE
+    /** The age of the course laid after her, in world seconds. */
+    private var huntCourseAge = 0f
 
     val watchdog = WorldWatchdog(WATCHDOG_INTERVAL_SECONDS)
     /** Where each AI ship was at the previous watchdog sweep, for the "has not moved" check. */
@@ -789,7 +807,11 @@ class GameWorld(
         val origin = if (captain.headingToB) captain.portA else captain.portB
         val dest = if (captain.headingToB) captain.portB else captain.portA
         val existing = fleetPaths[captain]
-        if (existing != null && existing.origin == origin && existing.dest == dest) return existing.path
+        // On the way home the far port can be changed under way (FleetSimulation.redirect), and that is
+        // a matter for the next voyage: the ship has sailed from the old one and stays on her course.
+        // Laid afresh from the new port, the course put her somewhere else on the map in an instant.
+        val underWayHome = !captain.headingToB
+        if (existing != null && existing.dest == dest && (existing.origin == origin || underWayHome)) return existing.path
 
         val computed = pathBetweenPorts(origin, dest)
         fleetPaths[captain] = FleetPathEntry(origin, dest, computed)
@@ -799,9 +821,12 @@ class GameWorld(
     /** A point [fraction] (0..1) of the way along a polyline's total length - constant speed
      *  along the whole path, not just "halfway through whichever segment index that'd naively
      *  land on". */
-    private fun pointAlongPath(path: List<Vector2>, fraction: Float): Vector2 {
-        if (path.isEmpty()) return Vector2()
-        if (path.size == 1) return path[0].cpy()
+    private fun pointAlongPath(path: List<Vector2>, fraction: Float): Vector2 = placeOn(path, fraction).second
+
+    /** The same, with the index of the last waypoint left behind on the way there. */
+    private fun placeOn(path: List<Vector2>, fraction: Float): Pair<Int, Vector2> {
+        if (path.isEmpty()) return 0 to Vector2()
+        if (path.size == 1) return 0 to path[0].cpy()
         val segLengths = FloatArray(path.size - 1)
         var total = 0f
         for (i in 0 until path.size - 1) {
@@ -809,18 +834,32 @@ class GameWorld(
             segLengths[i] = d
             total += d
         }
-        if (total <= 0f) return path[0].cpy()
+        if (total <= 0f) return 0 to path[0].cpy()
         var target = total * fraction.coerceIn(0f, 1f)
         for (i in segLengths.indices) {
             if (target <= segLengths[i] || i == segLengths.lastIndex) {
                 val segFraction = if (segLengths[i] > 0f) (target / segLengths[i]).coerceIn(0f, 1f) else 0f
                 val a = path[i]
                 val b = path[i + 1]
-                return Vector2(a.x + (b.x - a.x) * segFraction, a.y + (b.y - a.y) * segFraction)
+                return i to Vector2(a.x + (b.x - a.x) * segFraction, a.y + (b.y - a.y) * segFraction)
             }
             target -= segLengths[i]
         }
-        return path.last().cpy()
+        return path.lastIndex to path.last().cpy()
+    }
+
+    /** [captain]'s course to [dest] out of a save, with what is left of it laid again if there is land
+     *  across it on today's chart. What has been sailed stays as it was, and so does the clock of the
+     *  leg: the two courses are as good as the same length. */
+    internal fun mendedFleetPath(captain: Captain, path: List<Vector2>, dest: String): List<Vector2> {
+        if (path.size < 2) return path
+        val (passed, at) = placeOn(path, captain.legProgress(GameClock.totalGameMinutes))
+        val left = listOf(at) + path.drop(passed + 1)
+        if (left.zipWithNext().all { (from, to) -> worldMap.openRun(from, to, inshore = true) }) return path
+        val harbour = portApproachPos(dest) ?: return path
+        val afloat = if (worldMap.isWater(at.x, at.y)) at else worldMap.findNearestWater(at.x, at.y) ?: return path
+        val again = worldMap.findPath(afloat, harbour)?.takeIf { it.isNotEmpty() } ?: return path
+        return path.take(passed + 1) + at + again
     }
 
     /** A fleet captain has no real simulated position (see Captain's class doc) - this derives
@@ -841,6 +880,14 @@ class GameWorld(
         return pos to heading
     }
 
+    /** Whether [captain]'s ship is on the last ship's length of its way: as good as in port, and safe
+     *  there. It is seen to turn in from here, where a trader is taken off the sea too - see
+     *  HarbourSights. */
+    fun isMakingPort(captain: Captain): Boolean {
+        val at = fleetShipTransform(captain)?.first ?: return false
+        return captain.legProgress(GameClock.totalGameMinutes) > 0.5f && at.dst(fleetPath(captain).last()) <= MAKING_PORT_RANGE
+    }
+
     /**
      * A ship goes down - and it is the same event whether a raid is running or not. If one is,
      * and this happened inside it, the loss is marked on the water so a player arriving late can
@@ -853,7 +900,7 @@ class GameWorld(
         // gone is not replaced a second time (REVIEW.md, finding 7).
         if (!aiShips.remove(ship)) return
         val raid = raids.onSunk(ship)
-        forget(ship)
+        forget(ship, "is sunk: $victor got to it first")
         merchantmen.lost(ship, victor)
         respawnReplacement(ship)
         val where = if (raid != null) " near $raid" else ""
@@ -865,8 +912,10 @@ class GameWorld(
     }
 
     /** Nobody goes on chasing, fleeing from or steering round a ship that is not in the sea any
-     *  more, sunk or in port: a reference to it would point at nothing a save could bring back. */
-    internal fun forget(ship: AiShip) {
+     *  more, sunk or in port: a reference to it would point at nothing a save could bring back.
+     *  If it was the player who was after her, they are told her [fate]. */
+    internal fun forget(ship: AiShip, fate: String) {
+        if (ship === huntedShip) endHunt("The ${ship.displayName} you were after $fate.")
         for (other in aiShips) {
             if (other.quarry === ship) other.quarry = null
             if (other.fleeingFrom === ship) other.fleeingFrom = null
@@ -1349,16 +1398,25 @@ class GameWorld(
         ship.pathIndex = 0
     }
 
+    /** The harbours worth running for. A town with pirates lying off it is no shelter from pirates:
+     *  while it counted as one, four in five of the ships that got into a besieged port had never
+     *  been bound for it - they had sighted the besiegers and run for the nearest harbour. */
+    private fun shelters(): List<ResolvedPort> {
+        val shut = raids.besieged ?: return ports
+        return ports.filter { it.port.name != shut }
+    }
+
     /** The harbour to run for: the nearest one that does not mean sailing back past the pursuer.
      *  Running towards the ship chasing you is not a plan. */
     private fun refugeFrom(ship: AiShip, hunter: AiShip): Vector2? {
         val away = Vector2(ship.position).sub(hunter.position)
         if (away.len() < 0.01f) return null
         away.nor()
-        val ahead = ports.filter {
+        val open = shelters()
+        val ahead = open.filter {
             Vector2(it.approachPoint).sub(ship.position).nor().dot(away) > 0f
         }
-        return (ahead.ifEmpty { ports })
+        return (ahead.ifEmpty { open })
             .minByOrNull { it.approachPoint.dst(ship.position) }
             ?.approachPoint
     }
@@ -1674,7 +1732,7 @@ class GameWorld(
         ship.avoidedThreat = threat
         if (isNearAnyPort(ship.position)) return
 
-        val refuge = ports.minByOrNull { it.approachPoint.dst(ship.position) } ?: return
+        val refuge = shelters().minByOrNull { it.approachPoint.dst(ship.position) } ?: return
         val runForPort = refuge.approachPoint.dst(ship.position) < threat.position.dst(ship.position)
         val destination = if (runForPort) refuge.approachPoint else ship.path.lastOrNull() ?: refuge.approachPoint
 
@@ -1864,7 +1922,7 @@ class GameWorld(
         var asked = 0
         while (ship.flightBearing < FLIGHT_BEARINGS.size) {
             val mark = Vector2(FLIGHT_CLEARANCE, 0f).rotateDeg(away + FLIGHT_BEARINGS[ship.flightBearing]).add(threat)
-            val refuge = worldMap.findNearestWater(mark.x, mark.y, FLIGHT_WATER_SEARCH_CELLS)
+            val refuge = mark.takeIf(::clearOfTheEdge)?.let { worldMap.findNearestWater(it.x, it.y, FLIGHT_WATER_SEARCH_CELLS) }
             if (refuge != null && refuge.dst(threat) >= range + AI_SHIP_ARRIVE_THRESHOLD * 2) {
                 if (routeBudget <= 0 || asked >= FLIGHT_COURSES_PER_TICK) return null
                 asked++
@@ -1877,6 +1935,10 @@ class GameWorld(
         }
         return null
     }
+
+    private fun clearOfTheEdge(point: Vector2): Boolean =
+        point.x in FLIGHT_EDGE_BERTH..MapProjection.MAP_WIDTH - FLIGHT_EDGE_BERTH &&
+            point.y in FLIGHT_EDGE_BERTH..MapProjection.MAP_HEIGHT - FLIGHT_EDGE_BERTH
 
     /** Whether the way from [from] to [to] comes a good deal nearer to [threat] than [range], which
      *  is how near one is to begin with. */
@@ -2144,7 +2206,7 @@ class GameWorld(
         } ?: return
         if (fleetPaths[captain]?.avoidedThreat === threat) return
 
-        val nearestPort = ports.minByOrNull { it.approachPoint.dst(pos) } ?: return
+        val nearestPort = shelters().minByOrNull { it.approachPoint.dst(pos) } ?: return
         val distanceToPort = nearestPort.approachPoint.dst(pos)
         val distanceToThreat = threat.position.dst(pos)
 
@@ -2275,6 +2337,17 @@ class GameWorld(
         if (!playerInPort) player.condition.accumulateFouling(worldDelta)
     }
 
+    /**
+     * Puts the player's ship where a save left her - or, if that is land by today's chart, on the
+     * water nearest to it. The chart is corrected now and then, and a hull ashore is there for
+     * good: no course can be laid from land, and the helm does not move her off it either. The
+     * ships of the world see to that themselves (see [refloat]).
+     */
+    fun placePlayer(x: Float, y: Float) {
+        shipPosition.set(x, y)
+        if (!worldMap.isWater(x, y)) worldMap.findNearestWater(x, y)?.let { shipPosition.set(it) }
+    }
+
     /** The player at the helm (WASD): any course, hunt or destination is dropped and the ship
      *  makes way the direction held. [moveX]/[moveY] need not be of unit length. */
     fun sailByHand(moveX: Float, moveY: Float, delta: Float) {
@@ -2293,6 +2366,8 @@ class GameWorld(
     /** The player clicked on [ship]: give chase (see [updateShipHunt]), dropping any course. */
     fun huntShip(ship: AiShip) {
         huntedShip = ship
+        huntLostFor = 0f
+        huntMark = Float.MAX_VALUE
         navMode = NavMode.MANUAL
         path = emptyList()
         destinationPort = null
@@ -2310,6 +2385,20 @@ class GameWorld(
         destinationPort = port
         huntedShip = null
         return true
+    }
+
+    /** Lays the autopilot's course again if there is no longer water all along it: a save may be older
+     *  than the chart it is opened with. */
+    fun mendCourse() {
+        if (navMode != NavMode.AUTOPILOT || path.isEmpty()) return
+        val marks = listOf(shipPosition) + path.drop(pathIndex)
+        if (marks.zipWithNext().all { (from, to) -> worldMap.openRun(from, to, inshore = true) }) return
+        val port = destinationPort
+        val end = port?.approachPoint ?: worldMap.findNearestWater(path.last().x, path.last().y)
+        if (end != null && setCourse(end, port)) return
+        navMode = NavMode.MANUAL
+        path = emptyList()
+        destinationPort = null
     }
 
     /** Making port: the world's half - a passenger bound here is paid off - then the game opens
@@ -2331,53 +2420,95 @@ class GameWorld(
      * the ship to different places (REVIEW.md, finding 15).
      */
     fun updateAutopilot(delta: Float) {
-        var way = player.effectiveSpeed * delta
-        while (navMode == NavMode.AUTOPILOT && path.isNotEmpty()) {
-            val target = path[pathIndex]
-            val dx = target.x - shipPosition.x
-            val dy = target.y - shipPosition.y
-            val dist = Vector2(dx, dy).len()
-
-            if (dist < ARRIVE_THRESHOLD) {
-                pathIndex++
-                if (pathIndex >= path.size) {
-                    navMode = NavMode.MANUAL
-                    path = emptyList()
-                    destinationPort?.let { arriveAtPort(it) }
-                    destinationPort = null
-                }
-                continue
-            }
-            if (way <= 0f) return
-
-            val nx = dx / dist
-            val ny = dy / dist
-            val step = way.coerceAtMost(dist)
-            tryMove(nx * step, ny * step)
-            shipHeadingDeg = MathUtils.atan2(ny, nx) * MathUtils.radDeg
-            way -= step
-        }
+        if (navMode != NavMode.AUTOPILOT || path.isEmpty()) return
+        if (!sailCourse(player.effectiveSpeed * delta)) return
+        navMode = NavMode.MANUAL
+        path = emptyList()
+        destinationPort?.let { arriveAtPort(it) }
+        destinationPort = null
     }
 
-    /** Chasing a ship the player deliberately clicked on (see [handleInput]): a direct-line
-     *  pursuit rather than an A* path, since re-pathing every frame toward a moving target would
-     *  be expensive. Manual WASD input cancels the hunt exactly like it cancels autopilot. */
-    fun updateShipHunt(delta: Float) {
-        val target = huntedShip
-        if (target == null || !aiShips.contains(target)) {
-            huntedShip = null
-            return
+    /** Takes the player's ship [way] units along [path]; true once she has come to the end of it. */
+    private fun sailCourse(way: Float): Boolean {
+        var left = way
+        while (pathIndex < path.size) {
+            val mark = path[pathIndex]
+            val range = shipPosition.dst(mark)
+            if (range < ARRIVE_THRESHOLD) {
+                pathIndex++
+                continue
+            }
+            if (left <= 0f) return false
+            val step = left.coerceAtMost(range)
+            makeFor(mark, step)
+            left -= step
         }
-        val dx = target.position.x - shipPosition.x
-        val dy = target.position.y - shipPosition.y
-        val dist = Vector2(dx, dy).len()
-        if (dist < AI_SHIP_ENGAGE_RADIUS) return // checkAiEncounters() starts combat this frame
+        return true
+    }
 
-        val nx = dx / dist
-        val ny = dy / dist
-        val speed = player.effectiveSpeed
-        tryMove(nx * speed * delta, ny * speed * delta)
-        shipHeadingDeg = MathUtils.atan2(ny, nx) * MathUtils.radDeg
+    /** Bow on to [mark], and [way] units towards it as far as there is water. */
+    private fun makeFor(mark: Vector2, way: Float) {
+        val toMark = Vector2(mark).sub(shipPosition).nor()
+        tryMove(toMark.x * way, toMark.y * way)
+        shipHeadingDeg = MathUtils.atan2(toMark.y, toMark.x) * MathUtils.radDeg
+    }
+
+    /**
+     * After the ship the player clicked on: straight for her while the water between is open, and
+     * round the land by the route finder, like any other voyage, when it is not.
+     *
+     * It used to be straight for her and nothing else - a course after a moving ship was thought too
+     * dear to lay - so an island in the way held the player's ship against its beach, bow swinging
+     * after the prey, for as long as she stayed behind it. Courses are laid no oftener than the
+     * hunters of the world lay theirs, and cost a tenth of a millisecond.
+     *
+     * The hunt is over when she is caught, when the player takes the helm or lays another course,
+     * when she has left the sea ([forget]), and when she has got away: out of sight for
+     * [HUNT_LOST_SECONDS] with the player no nearer to her. Most of what a heavy hull goes after is
+     * faster than it is, and without that last it would go on for ever.
+     */
+    fun updateShipHunt(delta: Float) {
+        val prey = huntedShip ?: return
+        if (aiShips.none { it === prey }) return endHunt(null)
+        val range = shipPosition.dst(prey.position)
+        if (range < AI_SHIP_ENGAGE_RADIUS) return // checkAiEncounters() starts combat this frame
+
+        val open = worldMap.openRun(shipPosition, prey.position, inshore = range < HUNT_CLOSE_RANGE)
+        if (open) path = emptyList() else keepCourseAfter(prey, delta)
+        val course = path.drop(pathIndex)
+        val toGo = if (course.isEmpty()) range else shipPosition.dst(course.first()) + pathLength(course)
+        if (hasGotAway(range, toGo, delta)) return endHunt("The ${prey.displayName} has got away.")
+
+        val way = player.effectiveSpeed * delta
+        if (course.isEmpty()) makeFor(prey.position, way.coerceAtMost(range)) else if (sailCourse(way)) path = emptyList()
+    }
+
+    /** Lays the course after [prey] anew when there is none, or it is out of date. */
+    private fun keepCourseAfter(prey: AiShip, delta: Float) {
+        huntCourseAge += delta
+        if (path.isNotEmpty() && huntCourseAge < Encounters.CHASE_REPATH_SECONDS) return
+        path = worldMap.findPath(shipPosition, prey.position) ?: return
+        pathIndex = 0
+        huntCourseAge = 0f
+    }
+
+    /** Whether the hunted ship, [range] off and [toGo] units of sailing away, has been out of sight too
+     *  long. Not while the player gains on her, however far off she is: they may have clicked on a
+     *  sail at the other end of the sea, and the way there may lead round half of Cuba. */
+    private fun hasGotAway(range: Float, toGo: Float, delta: Float): Boolean {
+        val gaining = toGo <= huntMark - Encounters.CHASE_PROGRESS_MARGIN
+        if (gaining || toGo >= huntMark + Encounters.CHASE_PROGRESS_MARGIN) huntMark = toGo
+        huntLostFor = if (gaining || range <= HUNT_SIGHT) 0f else huntLostFor + delta
+        return huntLostFor >= HUNT_LOST_SECONDS
+    }
+
+    /** Ends the hunt, with [news] of why. The player's ship has stopped and the mark round the prey is
+     *  gone, and neither explains itself. */
+    private fun endHunt(news: String?) {
+        huntedShip = null
+        huntLostFor = 0f
+        path = emptyList()
+        if (news != null) events.toast(news, ToastIcon.Bottle)
     }
 
     /** Moves the player's ship in slices no longer than [PLAYER_MOVE_SLICE], each checked for

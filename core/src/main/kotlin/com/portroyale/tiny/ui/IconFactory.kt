@@ -4,8 +4,10 @@ import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.world.ToastIcon
+import kotlin.math.abs
 
 /** Small hand-drawn pictograms (Pixmap primitives only, no external art dependency) used as
  *  icons in the port hub and its sub-screens. Every icon gets a 1px dark outline traced
@@ -19,6 +21,11 @@ object IconFactory {
      *  picture inside keeps its room. */
     private const val BOLD_FRAME = 14
     private val OUTLINE_COLOR = Color.valueOf("1A120A")
+    /** The ring round a hunted ship, in pixels of its own picture. */
+    private const val RING_SIZE = 128
+    private const val RING_HALF_WIDTH = 3.5f
+    private const val RING_RIM = 2f
+    private val RING_COLOR = Color.valueOf("FFD24A")
 
     val market: Texture by lazy { buildArtIcon("sprites/icons/market.png") }
     val shipyard: Texture by lazy { buildArtIcon("sprites/icons/shipyard.png") }
@@ -37,6 +44,8 @@ object IconFactory {
     /** Soft, smoothly-filtered glow marking the port the player's ship is currently docked at -
      *  deliberately not run through [finish]'s pixel-art outline, since a glow should be soft. */
     val dockedGlow: Texture by lazy { buildGlowIcon() }
+    /** The ring round the ship the player is after - hollow, so that the ship in it is seen as she is. */
+    val huntRing: Texture by lazy { buildRingIcon() }
     /** Reward icons for the sea-event toast (see EventToastUI) - gold/goods chests reuse
      *  [coin]/a good's own icon, so these two cover the bottle and castaway cases specifically. */
     /** The purse: painted art now, not the drawn-in-code disc it used to be. It stands in for the
@@ -91,6 +100,7 @@ object IconFactory {
         surplusFrameBold.dispose()
         shortageFrameBold.dispose()
         dockedGlow.dispose()
+        huntRing.dispose()
         coin.dispose()
         cargo.dispose()
         bottle.dispose()
@@ -211,6 +221,28 @@ object IconFactory {
         val texture = Texture(pm)
         pm.dispose()
         texture.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear)
+        return texture
+    }
+
+    /** Worked out pixel by pixel: the hairline of drawCircle breaks up when it is drawn small. Gold
+     *  between two dark rims, because gold alone is lost over sand and shallows. */
+    private fun buildRingIcon(): Texture {
+        val pm = Pixmap(RING_SIZE, RING_SIZE, Pixmap.Format.RGBA8888)
+        pm.blending = Pixmap.Blending.None
+        val centre = RING_SIZE / 2f
+        for (y in 0 until RING_SIZE) {
+            for (x in 0 until RING_SIZE) {
+                val out = Vector2.dst(x + 0.5f, y + 0.5f, centre, centre)
+                val off = abs(out - (centre - RING_HALF_WIDTH - RING_RIM - 1f))
+                val colour = if (off <= RING_HALF_WIDTH) RING_COLOR else OUTLINE_COLOR
+                val alpha = (RING_HALF_WIDTH + RING_RIM + 0.5f - off).coerceIn(0f, 1f)
+                pm.setColor(colour.r, colour.g, colour.b, alpha)
+                pm.drawPixel(x, y)
+            }
+        }
+        val texture = Texture(pm, true)
+        pm.dispose()
+        texture.setFilter(Texture.TextureFilter.MipMapLinearLinear, Texture.TextureFilter.Linear)
         return texture
     }
 

@@ -283,6 +283,104 @@ class MerchantmenTest {
     }
 
     @Test
+    fun `a trader bound for a besieged town turns back in sight of it and sells its cargo elsewhere`() {
+        GameRandom.withSeed(SEED) {
+            val bound = trader("Cartagena", hold = Good.SPICES, boundFor = "Portobelo")
+            val town = port("Portobelo")
+            step()
+            besiege("Portobelo")
+            var nearest = Float.MAX_VALUE
+            var waited = 0f
+            while (events.landed.isEmpty() && waited < 400f) {
+                step()
+                waited += TICK
+                if (bound in world.aiShips) nearest = minOf(nearest, bound.position.dst(town.approachPoint))
+            }
+
+            assertTrue("Portobelo" !in events.entered, "it slipped in past the pirates")
+            assertTrue(nearest in 230f..350f, "it turned back $nearest off, not in sight of the town")
+            val (where, what) = events.landed.first()
+            assertEquals(Good.SPICES, what)
+            assertTrue(where != "Portobelo" && where in events.entered)
+        }
+    }
+
+    @Test
+    fun `a trader already in the harbour's own water when the pirates come goes in`() {
+        GameRandom.withSeed(SEED) {
+            val town = port("Portobelo")
+            val bound = trader("Cartagena", at = "Portobelo", hold = Good.SPICES, boundFor = "Portobelo")
+            bound.position.set(waterOff(town, 65f))
+            besiege("Portobelo")
+
+            repeat(80) { step() }
+
+            assertEquals(listOf("Portobelo" to Good.SPICES), events.landed)
+        }
+    }
+
+    @Test
+    fun `whichever way it came, a trader that turns back keeps out of the besiegers' water`() {
+        for ((index, name) in listOf("Port Royal", "Havana", "Santo Domingo", "Grenada", "Willemstad").withIndex()) {
+            GameRandom.withSeed(SEED + index) {
+                val town = port(name)
+                val bound = (0 until 360 step 30)
+                    .map { Vector2(420f, 0f).rotateDeg(it.toFloat()).add(town.approachPoint) }
+                    .filter { worldMap.isWater(it.x, it.y) }
+                    .map { at -> trader("Cartagena", hold = Good.SPICES, boundFor = name).also { it.position.set(at) } }
+                besiege(name)
+                val turned = HashSet<AiShip>()
+                val watched = bound.toMutableSet()
+                repeat(400) {
+                    step()
+                    // Until it has made that other port: where it goes from there is another voyage.
+                    watched.retainAll(world.aiShips.toSet())
+                    for (ship in watched) {
+                        if (ship.boundFor != name) turned += ship
+                        val off = ship.position.dst(town.approachPoint)
+                        assertTrue(off > 238f, "$name: $off off, among the pirates")
+                    }
+                }
+                assertTrue(turned.size >= bound.size / 2, "$name: only ${turned.size} of ${bound.size} turned back")
+                world.raids.active = null
+                world.aiShips.clear()
+                trade.inPort.clear()
+            }
+        }
+    }
+
+    @Test
+    fun `a besieged town is no shelter from the pirates who lie off it`() {
+        // A trader sailing past with a pirate after it, and the town the nearest harbour ahead.
+        fun hidesIn(besieged: Boolean): List<String> = GameRandom.withSeed(SEED) {
+            events.entered.clear()
+            world.aiShips.clear()
+            val town = port("Portobelo")
+            val sea = waterOff(town, 260f)
+            val passing = trader("Cartagena", hold = Good.SPICES, boundFor = "Bluefields")
+            passing.position.set(Vector2(sea).sub(town.approachPoint).nor().scl(110f).add(town.approachPoint))
+            world.aiShips += AiShipFactory.pirate(sea).also {
+                it.voyage = PirateVoyage.CRUISING
+                it.cruisingGround = sea.cpy()
+                it.cruiseSecondsLeft = 600f
+                it.quarry = passing
+            }
+            if (besieged) besiege("Portobelo")
+            repeat(160) { step() }
+            events.entered.toList()
+        }
+
+        assertEquals(listOf("Portobelo"), hidesIn(besieged = false), "the scene proves nothing")
+        assertTrue("Portobelo" !in hidesIn(besieged = true), "it hid from the pirates in the town they had come for")
+    }
+
+    /** Open water [range] off [town], on the side where there is most of it. */
+    private fun waterOff(town: ResolvedPort, range: Float): Vector2 = (0 until 360 step 10)
+        .map { Vector2(range, 0f).rotateDeg(it.toFloat()).add(town.worldPos) }
+        .filter { worldMap.isWater(it.x, it.y) }
+        .maxBy { worldMap.clearanceCellsAt(it.x, it.y) }
+
+    @Test
     fun `no trader chooses a town under siege`() {
         GameRandom.withSeed(SEED) {
             // Everything Havana buys is dear there and dear only there: nobody would go elsewhere.

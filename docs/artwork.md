@@ -30,6 +30,11 @@ Any new or replaced picture goes through the `art` skill (`.claude/skills/art/SK
   transparent pixels matches the edge (`bleed`); otherwise every sprite gets a white or black rim.
   Ships load through `ui/ShipArt.kt`, icons through `IconFactory.buildArtIcon` — never a bare
   `Texture(Gdx.files.internal(...))`, which gets Nearest and no mipmaps.
+- **The map is two files.** `assets/maps/caribbean.jpg` is what the player sees;
+  `assets/maps/caribbean_mask.png`, white for sea, is what ships are steered by. The second is made from
+  the first by `python tools/art/land_mask.py` and never drawn by hand. Repaint any piece of the coast
+  and run it again; `LandMaskTest` fails if the two have come apart. Harbours move with the coast a
+  little, so run the whole of `:core:test` after it.
 - `AssetIntegrityTest` (part of `:core:test`) fails on missing paths, opaque backgrounds, unbled
   edges, a painted transparency checkerboard left in a sprite, and source files in `assets/`.
 - Shot mode, for looking at a screen without a person at the keyboard:

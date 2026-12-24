@@ -21,10 +21,9 @@ franchise's creators or publishers.
   shallow-water band along every coast - drawn over the real geography rather than an
   abstract/schematic map, at a scale where a voyage between ports takes real time.
 - **The picture and the rules are two different files.** What a ship may sail on comes from a
-  land/sea mask, not from the colours of the artwork, so the map can be painted however it likes
-  and the sea stays exactly where it is meant to be.
-- Water/land collision sampled directly from the map image's own pixels, so the sailable area
-  always matches what's drawn - no separately maintained coastline data to drift out of sync.
+  land/sea mask, not from the colours of the artwork, so the map can be painted however it likes.
+  The mask is made from the painting by a script, and a test compares the two, so the sea ends where
+  the beach is drawn.
 - Manual sailing (WASD/arrows), blocked by coastlines, plus click-to-set-course autopilot (A*
   pathfinding around islands) - any manual input immediately cancels autopilot and hands control
   back. Clicking an invalid (land) destination shows a brief marker instead of silently doing
@@ -421,18 +420,22 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       so both wait on M10c.
 
 - [ ] **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day),
-      in three parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
+      in four parts. **M17a**: towns make and use goods of their own, traders carry real cargo and
       call at ports, the tavern has news. **M17b**: raids with a cause and a consequence, on towns
       and on the open sea, and a world that either runs as a whole or stands as a whole. **M17c**:
       ships with names and tempers, NPC fights that take time and can be watched and joined, finds only
-      where a ship really went down (no more random points), and a pause before a lost ship is replaced
+      where a ship really went down (no more random points), and a pause before a lost ship is replaced.
+      **M17d**: a siege one can see - a cordon across the harbour mouth, a squadron that makes straight for
+      it, and a storm fought out against the guns of the fort
 - [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
       load must equal pressing pause and releasing it; other prizes for a trader the player sinks, in
       goods as well as gold; possibly treasure maps in rare bottles, in place of the random sea events;
       possibly a warrant for a famous pirate, and a trader who stays to fight beside the player;
       possibly fresh prices over the whole map; possibly raiders who empty the player's own warehouse in
-      a plundered town; which pirates answer the call to a raid
+      a plundered town; which pirates answer the call to a raid; possibly the town's own store shown at
+      the market, with buttons for ten at a time; and whether prices, the goods marked at a town, the
+      rebuilding of a plundered one and a pirate on the run feel alive over a long game
 
 ### Agreed, not yet scheduled
 

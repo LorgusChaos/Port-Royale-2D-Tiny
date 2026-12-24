@@ -152,6 +152,21 @@ class GameWorldFleetTest {
         assertTrue(bow.dot(onward) > 0f, "the ship faces back the way it came")
     }
 
+    @Test
+    fun `a captain given another far port on the way home stays on the course he is on`() {
+        val captain = hire()
+        captain.headingToB = false
+        captain.arrivesAtGameMinutes = captain.legDurationGameMinutes
+        GameClock.restore(captain.legDurationGameMinutes * 0.9f)
+        val before = world.fleetShipTransform(captain)!!.first
+        assertTrue(!world.isMakingPort(captain), "too near home to prove anything")
+
+        assertTrue(FleetSimulation.redirect(captain, ports.first { it.port.name != PORT_A && it.port.name != PORT_B }.port.name))
+
+        assertEquals(before, world.fleetShipTransform(captain)!!.first, "the ship is somewhere else on the map")
+        assertTrue(!world.isMakingPort(captain))
+    }
+
     // --- shelter -----------------------------------------------------------------------------
 
     @Test

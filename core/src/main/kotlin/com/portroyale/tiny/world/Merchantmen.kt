@@ -26,6 +26,11 @@ private const val COURSE_RETRY_SECONDS = 0.5f
 private const val LOST_CARGOES_KEPT = 8
 /** How long a bargain counts towards what a port has lately turned over: it fades over this. */
 private const val TURNOVER_MEMORY_SECONDS = 30 * 60f
+/** The water the besiegers of a town keep to; the berth a trader gives it, a turning circle and a bit
+ *  wider; and how far off it makes the besiegers out, with room to put about. */
+private const val SIEGE_WATER = WorldScale.PORT_SAFE_RADIUS * 3f
+private const val SIEGE_BERTH = SIEGE_WATER + 30f
+private const val SIEGE_SIGHTED = SIEGE_WATER + 110f
 /** How much better a venture wood is where a town is rebuilding. The cheapest good there is never
  *  pays like silver, and without this the traders would leave the town in ruins. */
 private const val BUILDING_CALL = 3f
@@ -138,7 +143,7 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
 
     private fun berth(ship: AiShip, port: ResolvedPort) {
         if (!world.aiShips.remove(ship)) return
-        world.forget(ship)
+        world.forget(ship, "has got into ${port.port.name} and is safe there")
         ship.fleeingFrom = null
         ship.fleeCommitment = 0f
         ship.avoidedThreat = null
@@ -160,8 +165,10 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
 
     /** One tick for the ships in port: those that have done their business put to sea, one at a
      *  time through the harbour mouth. While pirates lie off a town, whoever is in it stays in it,
-     *  and whoever is bound for it stays where they are. */
+     *  whoever is bound for it stays where they are, and whoever is on the way there already turns
+     *  back. */
     fun update(delta: Float) {
+        world.raids.besieged?.let(::portNamed)?.let(::turnBackFrom)
         val fades = exp(-delta / TURNOVER_MEMORY_SECONDS)
         turnover.replaceAll { _, gold -> gold * fades }
         val each = inPort.iterator()
@@ -198,6 +205,37 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
         }
     }
 
+    /**
+     * Those bound for [shut], which has pirates lying off it, take their cargo somewhere else: each
+     * as it comes in sight of them, so that a ship is seen to sail up, think better of it and put
+     * about. One that is in the harbour's own water by then goes in, and one that is running for its
+     * life has other things on its mind and turns back once it is not.
+     */
+    private fun turnBackFrom(shut: ResolvedPort) {
+        for (ship in world.aiShips) {
+            if (ship.role != AiShipRole.TRADE || ship.boundFor != shut.port.name || ship.fleeingFrom != null) continue
+            if (shut.approachPoint.dst(ship.position) > SIEGE_SIGHTED) continue
+            if (shut.worldPos.dst(ship.position) < WorldScale.PORT_SAFE_RADIUS) continue
+            val elsewhere = otherOutlet(ship, shut) ?: continue
+            if (!layCourse(ship, elsewhere, clearOf = shut)) continue
+            ship.boundFor = elsewhere.port.name
+            // Whatever it was steering round, it is on another course now, and looks about it again.
+            ship.avoidedThreat = null
+        }
+    }
+
+    /** Where else to go with what is aboard: one of the few ports that pay best for it, for the time
+     *  it takes to get there from here. */
+    private fun otherOutlet(ship: AiShip, shut: ResolvedPort): ResolvedPort? {
+        val good = ship.hold ?: return world.weightedPort(ship)?.takeIf { it !== shut }
+        fun worth(to: ResolvedPort): Float =
+            MarketState.lotSellPrice(to.port.name, good) * Market.townSize(to.port.name).scale /
+                (to.approachPoint.dst(ship.position) * PASSAGE_DETOUR / ship.speed + USUAL_STAY_SECONDS)
+        val outlets = world.ports.filter { it.approachPoint.dst(shut.approachPoint) > SIEGE_BERTH }
+            .sortedByDescending(::worth).take(VENTURES_WEIGHED)
+        return if (outlets.isEmpty()) null else GameRandom.pickWeighted(outlets, ::worth)
+    }
+
     /** Begins a new voyage from [from]: a venture chosen, its cargo bought, the course laid. The
      *  buying comes last, so that a course refused leaves nothing half done. */
     private fun setOut(ship: AiShip, from: ResolvedPort): Boolean {
@@ -214,8 +252,10 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
         return true
     }
 
-    private fun layCourse(ship: AiShip, to: ResolvedPort): Boolean {
-        val route = world.routeTo(ship.position, to.approachPoint)
+    /** [clearOf] is a town with pirates off it, to be given a wide berth. */
+    private fun layCourse(ship: AiShip, to: ResolvedPort, clearOf: ResolvedPort? = null): Boolean {
+        val route = if (clearOf == null) world.routeTo(ship.position, to.approachPoint)
+            else world.routeAvoiding(ship.position, to.approachPoint, clearOf.approachPoint, SIEGE_BERTH)
         if (route.isNullOrEmpty()) return false
         ship.path = route
         ship.pathIndex = 0

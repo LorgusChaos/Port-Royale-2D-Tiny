@@ -56,6 +56,8 @@ class WorldSaveData {
     var latestRaid: RaidOutcomeSaveEntry = RaidOutcomeSaveEntry()
     var seaEvents: MutableList<SeaEventSaveEntry> = mutableListOf()
     var huntedShipId: Int = -1
+    var huntLostFor: Float = 0f
+    var huntMark: Float = Float.MAX_VALUE
     var navMode: String = NavMode.MANUAL.name
     var path: FloatArray = FloatArray(0)
     var pathIndex: Int = 0
@@ -239,6 +241,8 @@ object WorldSave {
             }
         }.toMutableList()
         data.huntedShipId = world.huntedShip?.id ?: -1
+        data.huntLostFor = world.huntLostFor
+        data.huntMark = world.huntMark
         data.navMode = world.navMode.name
         data.path = path(world.path)
         data.pathIndex = world.pathIndex
@@ -297,6 +301,8 @@ object WorldSave {
         }
 
         world.huntedShip = byId[data.huntedShipId]
+        world.huntLostFor = data.huntLostFor
+        world.huntMark = data.huntMark
         world.navMode = NavMode.entries.firstOrNull { it.name == data.navMode } ?: NavMode.MANUAL
         world.path = pathOf(data.path)
         world.pathIndex = data.pathIndex.coerceIn(0, maxOf(0, world.path.size))
@@ -307,13 +313,15 @@ object WorldSave {
             world.path = emptyList()
             world.destinationPort = null
         }
+        world.mendCourse()
         world.shipHeadingDeg = data.shipHeadingDeg
         world.fleetScanOffset = data.fleetScanOffset
 
         world.fleetPaths.clear()
         for (entry in data.fleetPaths) {
             val captain = player.captains.getOrNull(entry.captain) ?: continue
-            world.fleetPaths[captain] = FleetPathEntry(entry.origin, entry.dest, pathOf(entry.path), byId[entry.avoidedThreatId])
+            val course = world.mendedFleetPath(captain, pathOf(entry.path), entry.dest)
+            world.fleetPaths[captain] = FleetPathEntry(entry.origin, entry.dest, course, byId[entry.avoidedThreatId])
         }
         return true
     }
@@ -519,7 +527,7 @@ object WorldSave {
 
     private fun restoreRaids(data: WorldSaveData, world: GameWorld, byId: Map<Int, AiShip>) {
         val raids = world.raids
-        raids.active = if (data.hasRaid) restoreRaid(data.raid, byId) else null
+        raids.active = if (data.hasRaid) restoreRaid(data.raid, world, byId) else null
         raids.quietLeft = data.secondsUntilNextRaid
         raids.daring = data.pirateDaring
         raids.navalEscalation.clear()
@@ -567,9 +575,15 @@ object WorldSave {
 
     /** The raid back with the ships it holds; members that did not come back are simply not in
      *  it - a raid left with no pirates ends by its own rules on the next tick. */
-    private fun restoreRaid(entry: RaidSaveEntry, byId: Map<Int, AiShip>): PirateRaid? {
-        val centre = pointOf(entry.centre) ?: return null
+    private fun restoreRaid(entry: RaidSaveEntry, world: GameWorld, byId: Map<Int, AiShip>): PirateRaid? {
+        val saved = pointOf(entry.centre) ?: return null
         val rally = pointOf(entry.rallyPoint) ?: return null
+        // Where the harbour is on today's chart, which may be newer than the save: pirates sent to
+        // storm a point on dry land would never get there.
+        val centre = saved.takeIf { world.worldMap.isWater(it.x, it.y) }
+            ?: world.ports.firstOrNull { it.port.name == entry.portA && entry.portB.isEmpty() }?.approachPoint?.cpy()
+            ?: world.worldMap.findNearestWater(saved.x, saved.y)
+            ?: saved
         val raid = PirateRaid(
             portA = entry.portA,
             portB = entry.portB,

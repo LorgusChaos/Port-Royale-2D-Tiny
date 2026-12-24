@@ -39,8 +39,8 @@ raid at sea takes three times as long, and two powers with a port each on the la
 
 The storm is a throw between the raiders in the harbour, a whole hull counting 1 and a battered one
 less, and the town's guns: 1.1 for a small town, 1.8 for a middling one, 2.6 for a large, and 2 more
-for new walls. In fifty hours with nobody at the keyboard sieges came out about a third each way;
-of raids at sea two in three were driven off.
+for new walls. In ninety hours with nobody at the keyboard four sieges in ten were driven off, three
+beaten back, and one in four ended in plunder; of raids at sea every other one was driven off.
 
 ## A plundered town
 
@@ -53,8 +53,10 @@ of raids at sea two in three were driven off.
 
 ## While pirates lie off a town
 
-No merchantman and no captain leaves it, or leaves for it. Whoever is at sea already sails on. The
-player is free to come and go. In port nothing can happen to the player's ship, hold or warehouse.
+No merchantman and no captain leaves it, or leaves for it. A merchantman on its way there already turns
+back in sight of the pirates and sells its cargo somewhere else; a captain of the player's sails on.
+Nobody runs into it for shelter. The player is free to come and go. In port nothing can happen to the
+player's ship, hold or warehouse.
 
 ## What the player gets for helping
 
