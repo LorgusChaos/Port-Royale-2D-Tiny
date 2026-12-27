@@ -117,17 +117,6 @@ class RaidsTest {
         return raid
     }
 
-    /** The band in the harbour, and the town about to answer. */
-    private fun storm(town: String): PirateRaid {
-        val raid = onStation(siege(town))
-        raid.secondsRemaining = 0f
-        raids.update(TICK)
-        assertEquals(RaidPhase.STORMING, raid.phase)
-        raid.band.forEach { it.position.set(raid.centre) }
-        raids.update(TICK)
-        return raid
-    }
-
     /** The world put back to where another raid could begin: nobody hurt, nobody laden, no town
      *  plundered. Cheaper by far than a new one. */
     private fun forgetTheRaid() {
@@ -155,7 +144,7 @@ class RaidsTest {
             val raid = assertNotNull(raids.active, "no raid once the quiet ran out")
 
             assertEquals(RaidPhase.GATHERING, raid.phase)
-            assertEquals(if (raid.kind == RaidKind.SIEGE) 4 else 3, raid.band.size, "the wrong number of pirates called up")
+            assertEquals(if (raid.kind == RaidKind.SIEGE) 5 else 3, raid.band.size, "the wrong number of pirates called up")
             for (pirate in raid.band) {
                 assertEquals(AiShipRole.PIRATE, pirate.role)
                 assertTrue(pirate.anchor.near(raid.rallyPoint), "${pirate.kind} not sent to the rally point")
@@ -221,7 +210,7 @@ class RaidsTest {
         GameRandom.withSeed(SEED) {
             val pirates = world.aiShips.filter { it.role == AiShipRole.PIRATE }
             val besiegers = siege().band.toSet()
-            assertEquals(4, besiegers.size)
+            assertEquals(5, besiegers.size)
             assertTrue(besiegers.minOf { it.currentHull } >= (pirates - besiegers).maxOf { it.currentHull })
             forgetTheRaid()
 
@@ -390,7 +379,10 @@ class RaidsTest {
             raids.update(TICK)
             assertTrue(events.toasts.isEmpty(), "told of while still on passage")
 
-            raid.band.first().position.set(raid.centre)
+            raid.band.take(2).forEach { it.position.set(raid.centre) }
+            raids.update(TICK)
+            assertTrue(events.toasts.isEmpty(), "two sails are no siege yet")
+            raid.band[2].position.set(raid.centre)
             raids.update(TICK)
 
             val (message, icon) = events.toasts.single()
@@ -543,11 +535,14 @@ class RaidsTest {
     // --- how a siege ends ---------------------------------------------------------------------
 
     @Test
-    fun `one pirate left alone gives a siege up`() {
+    fun `two pirates left alone give a siege up`() {
         GameRandom.withSeed(SEED) {
             val raid = onStation(siege())
             val last = raid.band.last()
-            for (pirate in raid.band.dropLast(1)) world.sinkShip(pirate, "a test")
+            for (pirate in raid.band.take(2)) world.sinkShip(pirate, "a test")
+            raids.update(TICK)
+            assertEquals(raid, raids.active, "three of them are a siege still")
+            world.sinkShip(raid.band[2], "a test")
             raids.daring = 1f
 
             raids.update(TICK)
@@ -575,8 +570,7 @@ class RaidsTest {
             assertEquals("Portobelo", raids.besieged)
             for (pirate in raid.band) {
                 assertNull(pirate.quarry, "off after a merchantman")
-                assertTrue(pirate.giveUpCooldown > 0f, "ready to go after the next one")
-                assertEquals(raid.centre, raids.destinationFor(pirate), "bound elsewhere than for the harbour")
+                assertTrue(assertNotNull(raids.destinationFor(pirate)).dst(port("Portobelo").worldPos) < 80f, "bound elsewhere than for the town")
             }
         }
     }
@@ -595,21 +589,30 @@ class RaidsTest {
         }
     }
 
+    /** A siege of [town] at the point where its walls have come down and the band is alongside. */
+    private fun breached(town: String): PirateRaid {
+        val raid = onStation(siege(town))
+        raid.secondsRemaining = 0f
+        raids.update(TICK)
+        assertNotNull(raid.fort).left = 0
+        raids.update(TICK)
+        assertEquals(RaidPhase.LOADING, raid.phase)
+        return raid
+    }
+
     @Test
     fun `a plundered town has lost its richest stores and wants wood, and the raiders ride low`() {
         GameRandom.withSeed(SEED) {
             world.shipPosition.set(port("Nassau").approachPoint)
-            var raid = storm("Nassau")
-            repeat(40) {
-                if (raids.latest?.ending == RaidEnding.PLUNDERED) return@repeat
-                forgetTheRaid()
-                raid = storm("Nassau")
-            }
-            assertEquals(RaidEnding.PLUNDERED, raids.latest?.ending, "Nassau has never fallen in forty storms")
+            raids.walls["Nassau"] = 3600f
+            val raid = breached("Nassau")
+            raids.update(raid.secondsRemaining)
+            assertEquals(RaidEnding.PLUNDERED, raids.latest?.ending)
 
             assertEquals(3, raid.plunder.size)
             for (good in raid.plunder) assertEquals(0f, MarketState.fill("Nassau", good), "$good was left behind")
             assertEquals(15f, MarketState.woodWanted("Nassau"))
+            assertFalse("Nassau" in raids.walls, "the new walls have come through it whole")
             assertTrue(raids.daring > 1.5f, "a town plundered, and their spirits at ${raids.daring}")
             for (pirate in raid.band) {
                 assertTrue(pirate.laden)
@@ -623,20 +626,20 @@ class RaidsTest {
     }
 
     @Test
-    fun `a town that holds sends the raiders home with its shot in them`() {
+    fun `a town that holds sends the raiders home with nothing but its shot in them`() {
         GameRandom.withSeed(SEED) {
-            var raid = storm("Havana")
-            repeat(40) {
-                if (raids.latest?.ending == RaidEnding.BEATEN_BACK) return@repeat
-                forgetTheRaid()
-                raid = storm("Havana")
-            }
-            assertEquals(RaidEnding.BEATEN_BACK, raids.latest?.ending, "Havana has fallen forty times running")
+            val raid = onStation(siege("Havana"))
+            raid.secondsRemaining = 0f
+            raids.update(TICK)
+            raid.band.forEach { it.currentHull -= 20 }
+            val hulls = raid.band.map { it.currentHull }
+            raids.update(raid.secondsRemaining)
+            assertEquals(RaidEnding.BEATEN_BACK, raids.latest?.ending)
 
             assertEquals(0f, MarketState.woodWanted("Havana"))
             assertTrue(raids.daring < 0.7f)
+            assertEquals(hulls, raid.band.map { it.currentHull }, "more shot in them than the fort has fired")
             for (pirate in raid.band) {
-                assertEquals(pirate.maxHull / 2, pirate.currentHull)
                 assertFalse(pirate.laden)
                 assertEquals(pirate.worth, pirate.goldReward)
             }
@@ -661,7 +664,7 @@ class RaidsTest {
                 world.routeBudget = 6
                 world.merchantmen.update(TICK)
             }
-            assertFalse(warship in world.aiShips, "she came out, one against four")
+            assertFalse(warship in world.aiShips, "she came out, one against five")
             raid.releaseAll()
             raids.active = null
             repeat(200) {
@@ -714,29 +717,51 @@ class RaidsTest {
     }
 
     @Test
-    fun `a big town holds more often than a small one, and one with new walls more often still`() {
-        fun falls(town: String, walled: Boolean = false, battered: Boolean = false, warships: Int = 0): Int = GameRandom.withSeed(SEED) {
-            world.merchantmen.inPort.clear()
-            repeat(warships) { moored(town) }
-            (1..200).count {
-                forgetTheRaid()
-                if (walled) raids.walls[town] = 3600f
-                val raid = onStation(siege(town))
-                if (battered) raid.band.forEach { it.currentHull = it.maxHull / 4 }
-                raid.secondsRemaining = 0f
-                raids.update(TICK)
-                raid.band.forEach { it.position.set(raid.centre) }
-                raids.update(TICK)
-                raids.latest?.ending == RaidEnding.PLUNDERED
-            }
+    fun `those who are up for a town wait until there are enough of them, and in the end go to sea`() {
+        GameRandom.withSeed(SEED) {
+            val pirates = world.aiShips.filter { it.role == AiShipRole.PIRATE }
+            for (pirate in pirates.drop(4)) pirate.laden = true
+            raids.plan = true
+            raids.quietLeft = 0f
+            raids.update(TICK)
+            assertNull(raids.active, "four of them have gone for a town at once")
+            raids.quietLeft = -200f
+            raids.update(TICK)
+            assertEquals(RaidKind.SIEGE, assertNotNull(raids.active, "they wait for a fifth for ever").kind)
+            assertNull(raids.plan)
+
+            // While they gather a fifth comes free.
+            raids.active!!.gatherSecondsLeft = 9999f
+            pirates.last().laden = false
+            raids.update(TICK)
+            assertEquals(5, raids.active!!.band.size)
+            forgetTheRaid()
+
+            for (pirate in pirates.drop(3)) pirate.laden = true
+            raids.plan = true
+            raids.quietLeft = -100f
+            raids.update(TICK)
+            assertNull(raids.active)
+            raids.quietLeft = -500f
+            raids.update(TICK)
+            assertEquals(RaidKind.LANE, assertNotNull(raids.active, "three pirates, and nothing for them to do").kind)
         }
-        val small = falls("Nassau")
-        val large = falls("Havana")
-        assertTrue(small > large + 20, "Nassau fell $small times in 200, Havana $large")
-        assertTrue(large > 40, "Havana fell $large times in 200")
-        assertTrue(falls("Nassau", walled = true) < small - 20, "new walls made no difference")
-        assertTrue(falls("Nassau", battered = true) < small - 20, "a battered band did as well as a fresh one")
-        assertTrue(falls("Nassau", warships = 2) < small - 20, "two warships in the harbour looked on")
+    }
+
+    @Test
+    fun `too few who come through for a siege go their ways without a word`() {
+        GameRandom.withSeed(SEED) {
+            world.shipPosition.set(port("Portobelo").approachPoint)
+            val raid = siege()
+            setOut(raid)
+            raid.band.drop(2).forEach { world.sinkShip(it, "a test") }
+            events.toasts.clear()
+            raid.band.forEach { it.position.set(raid.centre).add(100f, 0f) }
+            raids.update(TICK)
+            assertNull(raids.active)
+            assertNull(raids.latest)
+            assertTrue(events.toasts.isEmpty(), "told of a siege there has not been")
+        }
     }
 
     // --- how a raid at sea ends ---------------------------------------------------------------

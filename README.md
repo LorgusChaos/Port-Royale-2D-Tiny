@@ -123,10 +123,15 @@ franchise's creators or publishers.
   What it lands is cheaper there afterwards, and what the pirates sink never arrives.
 - **Raids with a cause and a consequence.** Pirates go where trade has lately been brisk, and success
   makes them bolder. A band gathers at the lair, sails out in line astern, and works a corridor
-  between two ports or lies off a town. Each power sends its own squadron and reinforces after
-  losses. A siege ends with the pirates driven off, beaten back by the town's guns, or gone with its
-  three richest stores - and then the town rebuilds, and pays the top of its price for wood until it
-  has enough. Ships that go down leave a mark on the water until the raid ends.
+  between two ports or lays siege to a town. Each power sends its own squadron and reinforces after
+  losses. A plundered town loses its three richest stores, smokes until it has rebuilt, and pays the top
+  of its price for wood until it has enough.
+- **A siege one can read off the water.** Five pirates lie across the way in, each at her post: an arc off a
+  coast, a ring round a small island. One goes out after whatever comes too near. Two warships gather some
+  way off and go in together. If they are beaten the pirates draw up before the town and fight it out with
+  the guns of its fort, for the better part of a minute, until the walls are down or they have had enough.
+- **Ships take notice of each other.** Enemies who meet fight, whatever they were about; the battered, the laden
+  and the outnumbered keep out of the way; and ships go round each other instead of shoving past.
 - **Damage lasts.** A hull carries its wear from one fight into the next. Warships put into harbour at
   either end of their rounds and stay until they are whole again, and pirates ride at the lair until
   they are. A ship with a hole in her attacks nobody, and is worth going after.
@@ -408,7 +413,9 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       Moved after M11c/M11d: while danger is uniformly random, a track record would be a
       recording of noise
 - [ ] **M12** - expand the Commandant's Office beyond reputation + loans, including tying
-      loans to fleet expansion (borrowing specifically to afford a second ship/captain sooner)
+      loans to fleet expansion (borrowing specifically to afford a second ship/captain sooner); possibly
+      a warrant for a notorious pirate, with a time limit, and one list of all the player owes or has
+      promised
 - [x] **M14** - faction conflict: selling in a port raises standing with its faction and lowers
       it with the other three, three times more gently, so every sale takes a side. The share of
       revenue a faction needs before its standing climbs falls out of that ratio at 25%, which
@@ -455,11 +462,18 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
 - [ ] **M17d** - a siege one can see: a cordon across the harbour mouth, a squadron that makes straight
       for it, and a storm fought out against the guns of the fort. And enemies that take notice of each
       other whenever they meet, instead of shoving past
+- [ ] **M19** - the player's road (noted 2026-12-25; cut in two: a few quick fixes for a newcomer and what the
+      balance has to deliver right after M17, the rest before M18 once a whole game has been played): the
+      vision describes four stages of a game and three ceilings of status, and the milestones hold only
+      pieces of that. Lay out what draws the player on in the first minute, the first hour, the fifth and
+      the twentieth; estimate with a simulated player how many hours an ordinary game takes; put
+      something into the stretches where nothing beckons; and try teaching a newcomer the ropes
 - [ ] **M18** - polish and checks before release: walk every screen and state (in port and in HUD
       windows the whole game runs; in menus, on pause and in a fight the whole game stands); save and
       load must equal pressing pause and releasing it; other prizes for a trader the player sinks, in
       goods as well as gold; possibly treasure maps in rare bottles, in place of the random sea events;
-      possibly a warrant for a famous pirate, and a trader who stays to fight beside the player;
+      possibly a quick way through a fight, and a trader who stays to fight beside the player; who takes
+      notice of whom at sea, and who is afraid of whom, once ships and guns are balanced;
       possibly fresh prices over the whole map; possibly raiders who empty the player's own warehouse in
       a plundered town; which pirates answer the call to a raid; possibly the town's own store shown at
       the market, with buttons for ten at a time; and whether prices, the goods marked at a town, the

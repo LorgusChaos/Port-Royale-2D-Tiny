@@ -8,7 +8,9 @@ import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.math.Rectangle
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.economy.Good
+import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.world.AiShip
+import com.portroyale.tiny.world.Battery
 import com.portroyale.tiny.world.Fighter
 import com.portroyale.tiny.world.GameWorld
 import com.portroyale.tiny.world.WRECK_FLOATS_SECONDS
@@ -21,6 +23,8 @@ import kotlin.math.sin
 private const val GUNS = 5
 private const val GUN_DECK_REACH = 5f
 private const val RAGGED_SECONDS = 0.34f
+/** And to a battery of a fort. */
+private const val BATTERY_GUNS = 3
 /** One ship's broadsides are drawn no oftener than this, however fast the sea is running. */
 private const val LEAST_BETWEEN_BROADSIDES = 1f
 private const val FLASH_SECONDS = 0.12f
@@ -39,6 +43,7 @@ private const val WRECK_SHOWS_AFTER = 1.4f
 private const val WRECK_FADE_SECONDS = 1f
 private const val WRECK_SINKS_SECONDS = 12f
 private const val WRECK_WIDTH = 19f
+private const val PLANKS_WIDTH = 15f
 private const val WRECK_LEAST_PX = 15f
 private const val HULL_BAR_WIDTH = 11f
 private const val HULL_BAR_LEAST_PX = 24f
@@ -55,8 +60,30 @@ private const val SALVAGED_PX = 30f
 private const val SALVAGED_RISE_PX = 24f
 private const val DISC_SIZE = 64
 
+/** How far from the middle of a town its houses go, across and up, and where the middle of them is above the
+ *  town's own point on the chart. */
+private const val TOWN_ACROSS = 15f
+private const val TOWN_UP = 7f
+private const val ROOFS_ABOVE = 6f
+/** What is left of the walls is shown over the roofs. */
+private const val WALLS_BAR_ABOVE = 25f
+private const val WALLS_BAR_WIDTH = 26f
+private const val WALLS_BAR_LEAST_PX = 56f
+private const val WALLS_BAR_HEIGHT_PX = 6f
+/** A plundered town smokes from three places, and from fewer as it is rebuilt. */
+private val TOWN_FIRES = listOf(Vector2(-10f, 6f), Vector2(9f, 9f), Vector2(1f, 3f))
+private const val TOWN_SMOKE_EVERY = 0.08f
+private const val TOWN_SMOKE_SECONDS = 4.6f
+/** A flame outlives the next one from the same place by this much, so that the fire flickers and does not blink. */
+private const val TOWN_FLAME_OVERLAP = 2.2f
+/** Below this much of the damage left it only smokes. */
+private const val TOWN_BURNS_ABOVE = 0.35f
+
 private val WHITE_SMOKE = Color(0.93f, 0.92f, 0.89f, 1f)
 private val BLACK_SMOKE = Color(0.27f, 0.25f, 0.24f, 1f)
+private val DUST = Color(0.62f, 0.55f, 0.47f, 1f)
+/** Lighter than a ship's, or it would be lost against the woods behind the town. */
+private val TOWN_SMOKE = Color(0.5f, 0.47f, 0.45f, 1f)
 private val FLASH = Color(1f, 0.77f, 0.36f, 1f)
 private val FIRE = Color(1f, 0.47f, 0.16f, 1f)
 private val SHOT = Color(0.11f, 0.09f, 0.08f, 1f)
@@ -105,6 +132,8 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
 
     private val reported = mutableListOf<Triple<Fighter, Fighter, Boolean>>()
     private val puffs = mutableListOf<Puff>()
+    /** Smoke over towns, which is to be seen from much further off than that of a ship. */
+    private val overTowns = mutableListOf<Puff>()
     private val guns = mutableListOf<Gun>()
     private val splashes = mutableListOf<Fleck>()
     private val splinters = mutableListOf<Fleck>()
@@ -114,6 +143,7 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
     private val lastSmoke = HashMap<Any, Float>()
     private var now = 0f
     private var count = 0
+    private var townPuffs = 0
 
     private var discOrNull: Texture? = null
     /** A soft round blot, for smoke and fire of every colour. */
@@ -137,6 +167,7 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
     fun clear() {
         reported.clear()
         puffs.clear()
+        overTowns.clear()
         guns.clear()
         splashes.clear()
         splinters.clear()
@@ -158,6 +189,8 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
         for (gun in guns) serve(gun, delta)
         guns.removeAll { it.age >= it.late + BALL_SECONDS }
         smokeFrom(world, view)
+        smokeOverTowns(world, view)
+        overTowns.age(delta, { it.age += delta }) { it.age >= it.lives }
         puffs.age(delta, { it.age += delta }) { it.age >= it.lives }
         splashes.age(delta, { it.age += delta }) { it.age >= SPLASH_SECONDS }
         splinters.age(delta, { it.age += delta }) { it.age >= SPARKS_SECONDS }
@@ -176,7 +209,7 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
     private fun runOut(from: Fighter, at: Fighter, hit: Boolean) {
         if (from in lastBroadside) return
         lastBroadside[from] = now
-        repeat(GUNS) {
+        repeat(if (from is Battery) BATTERY_GUNS else GUNS) {
             val along = scatter()
             guns += Gun(
                 from, at, along, (scatter() + 1f) / 2f * RAGGED_SECONDS, scatter() * 2f, scatter() * 2f,
@@ -209,11 +242,18 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
             return
         }
         puffs += Puff(end.x, end.y, 0f, 0f, 4f, 1.4f, FLASH_SECONDS * 1.6f, FIRE, 0.95f)
+        if (gun.at is Battery) puffs += Puff(end.x, end.y, 0.8f, 2.2f, 1.8f, 5.2f, SMOKE_SECONDS * 0.7f, DUST, 0.75f)
         repeat(4) { splinters += Fleck(end.x, end.y, scatter() * 8f, scatter() * 6f) }
     }
 
     /** Where a ball comes down: on her, or a good way short or over. */
     private fun fallOf(gun: Gun): Vector2 {
+        (gun.at as? Battery)?.let { battery ->
+            // Anywhere among the houses, or into the water short of them.
+            val town = battery.fort.town.worldPos
+            val houses = Vector2(town.x + gun.offX / 2f * TOWN_ACROSS, town.y + ROOFS_ABOVE + gun.offY / 2f * TOWN_UP)
+            return if (gun.tells) houses else Vector2(gun.muzzle).lerp(houses, 0.62f)
+        }
         val wide = if (gun.tells) 1f else 4f
         val over = if (gun.tells) 0f else if (gun.offY >= 0f) 7f else -7f
         return Vector2(gun.at.position.x + gun.offX * wide, gun.at.position.y + gun.offY + over)
@@ -225,6 +265,26 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
         for (fighter in world.fights.engaged) {
             if (fighter !is com.portroyale.tiny.world.CaptainFighter) continue
             smoke(fighter.captain, fighter.position, fighter.hullLeft, true, view)
+        }
+    }
+
+    /** A town that has been plundered smokes until it has put itself together again. */
+    private fun smokeOverTowns(world: GameWorld, view: Rectangle) {
+        for (port in world.ports) {
+            val ruin = MarketState.ruin(port.port.name)
+            if (ruin <= 0f || !view.contains(port.worldPos)) continue
+            if (now - (lastSmoke[port] ?: Float.NEGATIVE_INFINITY) < TOWN_SMOKE_EVERY) continue
+            lastSmoke[port] = now
+            val burning = MathUtils.ceil(ruin * TOWN_FIRES.size)
+            val from = TOWN_FIRES[townPuffs++ % burning]
+            val x = port.worldPos.x + from.x + scatter()
+            val y = port.worldPos.y + from.y + scatter()
+            overTowns += Puff(x, y, 2.8f, 6.4f, 2.4f, 10f, TOWN_SMOKE_SECONDS, TOWN_SMOKE, 0.75f)
+            if (ruin > TOWN_BURNS_ABOVE) {
+                val lives = TOWN_SMOKE_EVERY * TOWN_FIRES.size * TOWN_FLAME_OVERLAP
+                overTowns += Puff(x, y - 1f, 0f, 1.5f, 3.6f, 2.4f, lives, FIRE, 0.95f)
+                overTowns += Puff(x, y - 1.5f, 0f, 1f, 1.9f, 1.2f, lives, FLASH, 1f)
+            }
         }
     }
 
@@ -251,12 +311,14 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
 
     /** Under the ships: what floats, and the rings where one is going down. */
     fun drawOnTheWater(batch: SpriteBatch, world: GameWorld, perPixel: Float) {
-        val texture = IconFactory.wreckage
         for (wreck in world.wreckage.afloat) {
             val alpha = alphaOf(wreck)
             if (alpha <= 0f) continue
-            // Something worth sailing for can be made out from further off than bare planks.
-            val width = if (wreck.isWorthStoppingFor) maxOf(WRECK_WIDTH, WRECK_LEAST_PX * perPixel) else WRECK_WIDTH
+            // A barrel among the planks says that there is something to be had, and goes when that has been taken. It can
+            // be made out from further off than bare planks as well.
+            val worth = wreck.isWorthStoppingFor
+            val texture = if (worth) IconFactory.wreckage else IconFactory.planks
+            val width = if (worth) maxOf(WRECK_WIDTH, WRECK_LEAST_PX * perPixel) else PLANKS_WIDTH
             val height = width * texture.height / texture.width
             val rock = sin(now * 1.3f + wreck.position.x) * 2.5f
             val bob = sin(now * 1.9f + wreck.position.y) * 0.35f
@@ -292,16 +354,9 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
                 1f, 1f, ship.headingDeg - 90f + 14f * gone, 0, 0, texture.width, texture.height, false, false
             )
         }
+        overTowns.forEach { drawPuff(batch, it) }
         if (SHIP_WIDTH / perPixel >= FAR_OFF_SHIP_PX) {
-            for (puff in puffs) {
-                val gone = puff.age / puff.lives
-                // Out fast, and slower and slower after that, as smoke goes.
-                val spread = 1f - (1f - gone) * (1f - gone)
-                drawBlot(
-                    batch, puff.x + puff.driftX * puff.age, puff.y + puff.driftY * puff.age,
-                    puff.from + (puff.to - puff.from) * spread, puff.colour, puff.alpha * (1f - gone)
-                )
-            }
+            puffs.forEach { drawPuff(batch, it) }
             drawShot(batch, perPixel)
         }
         for (find in salvaged) {
@@ -314,6 +369,16 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
             )
         }
         batch.color = Color.WHITE
+    }
+
+    private fun drawPuff(batch: SpriteBatch, puff: Puff) {
+        val gone = puff.age / puff.lives
+        // Out fast, and slower and slower after that, as smoke goes.
+        val spread = 1f - (1f - gone) * (1f - gone)
+        drawBlot(
+            batch, puff.x + puff.driftX * puff.age, puff.y + puff.driftY * puff.age,
+            puff.from + (puff.to - puff.from) * spread, puff.colour, puff.alpha * (1f - gone)
+        )
     }
 
     private fun drawShot(batch: SpriteBatch, perPixel: Float) {
@@ -348,17 +413,25 @@ class SeaFightSights(private val onBroadside: (Fighter) -> Unit = {}) {
             return
         }
         val width = maxOf(HULL_BAR_WIDTH, HULL_BAR_LEAST_PX * perPixel)
-        val height = HULL_BAR_HEIGHT_PX * perPixel
         for (fighter in world.fights.engaged) {
-            val x = fighter.position.x - width / 2f
-            val y = fighter.position.y + HULL_BAR_ABOVE
-            val left = fighter.hullLeft.coerceIn(0f, 1f)
-            batch.color = BAR_BACK
-            batch.draw(IconFactory.blank, x - perPixel, y - perPixel, width + 2f * perPixel, height + 2f * perPixel)
-            batch.color = if (left > 0.5f) HULL_SOUND else if (left > 0.25f) HULL_HURT else HULL_FAILING
-            batch.draw(IconFactory.blank, x, y, width * left, height)
+            if (fighter is Battery) continue // they stand behind the same walls: one bar for all of them
+            drawBar(batch, fighter.position.x, fighter.position.y + HULL_BAR_ABOVE, width, HULL_BAR_HEIGHT_PX * perPixel, fighter.hullLeft, perPixel)
+        }
+        world.raids.active?.fort?.let { fort ->
+            val town = fort.town.worldPos
+            val wide = maxOf(WALLS_BAR_WIDTH, WALLS_BAR_LEAST_PX * perPixel)
+            drawBar(batch, town.x, town.y + WALLS_BAR_ABOVE, wide, WALLS_BAR_HEIGHT_PX * perPixel, fort.left.toFloat() / fort.walls, perPixel)
         }
         batch.color = Color.WHITE
+    }
+
+    private fun drawBar(batch: SpriteBatch, middle: Float, y: Float, width: Float, height: Float, share: Float, perPixel: Float) {
+        val left = share.coerceIn(0f, 1f)
+        val x = middle - width / 2f
+        batch.color = BAR_BACK
+        batch.draw(IconFactory.blank, x - perPixel, y - perPixel, width + 2f * perPixel, height + 2f * perPixel)
+        batch.color = if (left > 0.5f) HULL_SOUND else if (left > 0.25f) HULL_HURT else HULL_FAILING
+        batch.draw(IconFactory.blank, x, y, width * left, height)
     }
 
     private fun drawBattleMarks(batch: SpriteBatch, engaged: List<Fighter>, perPixel: Float) {

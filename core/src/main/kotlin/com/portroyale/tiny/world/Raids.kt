@@ -5,9 +5,7 @@ import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.diagnostics.GameLog
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Good
-import com.portroyale.tiny.economy.Market
 import com.portroyale.tiny.economy.MarketState
-import com.portroyale.tiny.economy.TownSize
 import com.portroyale.tiny.factions.Faction
 import kotlin.math.exp
 import kotlin.math.ln
@@ -15,10 +13,9 @@ import kotlin.math.ln
 /** How many pirates a raid on a lane pulls in. Enough to make a stretch of water genuinely risky,
  *  few enough that it stays passable - ten would simply close the route. */
 private const val LANE_BAND = 3
-/** A town takes one more: half of all the pirates there are. */
-private const val SIEGE_BAND = 4
-/** One pirate alone does not go into a town's harbour, and gives the siege up. */
-private const val STORMING_PARTY = 2
+/** A town takes two more: more than half of all the pirates there are. With fewer than [SIEGE_NEEDS] left
+ *  they give it up. */
+private const val SIEGE_BAND = 5
 
 /** The first raid of a session comes early on purpose. A new game otherwise spends its opening
  *  minutes with the world doing nothing at all, which reads as nothing happening rather than as a
@@ -29,6 +26,9 @@ private const val FIRST_RAID_DELAY_SECONDS = 60f
 private const val MEAN_QUIET_SECONDS = 5 * 60f
 private const val LEAST_QUIET_SECONDS = 30f
 private const val MOST_QUIET_SECONDS = 50 * 60f
+/** How long those who are up for a town wait until there are five of them, and until there are four. */
+private const val WAITS_FOR_FIVE = 180f
+private const val WAITS_FOR_FOUR = 420f
 
 /** The pirates' spirits: 1 is ordinary, and they come back to it by themselves, two thirds of the
  *  way in three quarters of an hour. */
@@ -51,8 +51,6 @@ private const val WALLED_PORT_WEIGHT = 0.5f
 private const val SIEGE_RADIUS = WorldScale.PORT_SAFE_RADIUS * 3f
 private const val SIEGE_MIN_SECONDS = 3 * 60f
 private const val SIEGE_MAX_SECONDS = 7 * 60f
-/** The run into the harbour. Whoever has not made it by then is not coming. */
-private const val STORM_SECONDS = 75f
 
 /** How far around the midpoint of the two ports counts as the lane, on top of half their
  *  separation. */
@@ -70,18 +68,15 @@ private const val FULL_HOLDS = 3
  *  for a captain's route to run into it - not that the player catches a skirmish. */
 private const val RESPONSE_MIN_SECONDS = 90f
 private const val RESPONSE_MAX_SECONDS = 180f
+/** A town sends for its ships as soon as it sees the way out closed. What takes time is their gathering: they
+ *  come two or three minutes after the cordon, see [Siege]. */
+private const val TOWN_CALLS_MIN_SECONDS = 45f
+private const val TOWN_CALLS_MAX_SECONDS = 120f
 /** A town sees for itself who is lying off it. Word of pirates out at sea has to be brought in. */
 private const val WORD_FROM_THE_SEA = 3f
 private const val NAVAL_WAVE_BASE = 2
 private const val NAVAL_WAVE_MAX = 5
 
-/** What a town's own guns count for against a band, a pirate with a whole hull being 1. */
-private const val GUNS_SMALL = 1.1f
-private const val GUNS_MEDIUM = 1.8f
-private const val GUNS_LARGE = 2.6f
-private const val GUNS_OF_NEW_WALLS = 2f
-/** And what a warship that the siege has caught in the harbour adds to them, with a whole hull. */
-private const val GUNS_OF_A_WARSHIP = 1f
 /** How whole a warship has to be to be sent against a raid. */
 private const val FIT_FOR_SQUADRON = 0.6f
 /** How long new walls keep the pirates in mind of them: about two hours. */
@@ -94,6 +89,8 @@ private const val OUTCOME_LASTS_SECONDS = 20 * 60f
 
 /** How close every member must be before a band counts as formed up and sets out. */
 private const val RALLY_TOLERANCE = 260f
+/** How much of what she could sail in a straight line a ship makes good round the islands. */
+private const val ROUNDABOUT = 0.7f
 /** Wake points of separation between one ship in the line and the next. */
 private const val FORMATION_TRAIL_WAYPOINTS = 2
 /** How far the leader sails before dropping another breadcrumb, and how many it keeps. Spacing
@@ -127,10 +124,14 @@ class RaidOutcome(val kind: RaidKind, val portA: String, val portB: String, val 
 class Raids(private val world: GameWorld, private val events: WorldEvents) {
 
     var active: PirateRaid? = null
+    private val siege = Siege(world)
 
     /** What is left of the quiet before the next raid, in seconds of ordinary spirits: a bold crew
      *  wears it away faster than the clock, a cowed one slower. */
     var quietLeft = FIRST_RAID_DELAY_SECONDS
+
+    /** Whether the raid that is due is to be on a town. Null while nothing is due. */
+    var plan: Boolean? = null
 
     /** The pirates' spirits - see [end]. */
     var daring = 1f
@@ -171,19 +172,31 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             end(raid, if (raid.announced) RaidEnding.DRIVEN_OFF else RaidEnding.CALLED_OFF)
             return
         }
+        // A siege is over as soon as there are too few of them for it, whatever they were at.
+        if (raid.besieged != null && raid.phase == RaidPhase.RAIDING && afloat.size < SIEGE_NEEDS) {
+            end(raid, RaidEnding.DRIVEN_OFF)
+            return
+        }
         when (raid.phase) {
             RaidPhase.GATHERING -> gather(raid, delta)
             RaidPhase.SAILING -> {
                 keepFormation(raid, delta)
+                // Off a town they are there when there are enough of them for a siege, whoever leads. The others
+                // come up to their posts.
+                val there = afloat.count { it.position.dst(raid.centre) <= raid.radius }
                 val head = raid.leader(afloat)
-                if (head != null && head.position.dst(raid.centre) <= raid.radius) takeStation(raid, afloat)
+                val arrived = if (raid.kind == RaidKind.SIEGE) there >= SIEGE_NEEDS.coerceAtMost(afloat.size)
+                    else head != null && head.position.dst(raid.centre) <= raid.radius
+                if (arrived) takeStation(raid, afloat)
             }
             RaidPhase.RAIDING -> workTheWater(raid, afloat, delta)
             RaidPhase.STORMING -> {
-                raid.squadrons.values.forEach { keepLineAhead(it, delta) }
-                raid.secondsRemaining -= delta
-                val inside = afloat.filter { it.position.dst(raid.centre) <= WorldScale.PORT_SAFE_RADIUS }
-                if (inside.size == afloat.size || raid.secondsRemaining <= 0f) end(raid, storm(raid, inside))
+                siege.relieve(raid, afloat, delta)
+                siege.storm(raid, afloat, delta)?.let { end(raid, it) }
+            }
+            RaidPhase.LOADING -> {
+                siege.relieve(raid, afloat, delta)
+                siege.load(raid, afloat, delta)?.let { end(raid, it) }
             }
         }
     }
@@ -199,10 +212,20 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
         val seconds: Float
     )
 
+    /**
+     * The quiet is over. What they are up for is settled once: a town takes five of them, and until there are
+     * as many to spare they bide their time. With four they begin all the same, since the last may well join
+     * while they gather, and if there are not even that many, in the end it is the ships at sea.
+     */
     private fun begin() {
-        val forTown = GameRandom.nextFloat() < (SIEGE_CHANCE * daring).coerceIn(SIEGE_CHANCE_LEAST, SIEGE_CHANCE_MOST)
+        val forTown = plan ?: (GameRandom.nextFloat() < (SIEGE_CHANCE * daring).coerceIn(SIEGE_CHANCE_LEAST, SIEGE_CHANCE_MOST)).also { plan = it }
+        val enough = if (quietLeft > -WAITS_FOR_FIVE) SIEGE_BAND else SIEGE_BAND - 1
+        val ready = fitForRaid().size >= enough
+        if (forTown && !ready && quietLeft > -WAITS_FOR_FOUR) return
         // No site is no raid yet, and the next tick asks again.
-        (if (forTown) siegeSite() else laneSite())?.let(::send)
+        val site = (if (forTown && ready) siegeSite() else laneSite()) ?: return
+        plan = null
+        send(site)
     }
 
     /** A siege of [town] in particular, whatever the pirates' spirits: for a test, and for the
@@ -210,11 +233,14 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     internal fun besiege(town: ResolvedPort) = send(siegeOf(town))
 
     /** Calls up a band for [site]. */
+    private fun fitForRaid(): List<AiShip> =
+        world.aiShips.filter { it.role == AiShipRole.PIRATE && !it.laden && !it.hasHadEnough && world.fights.of(it) == null }
+
     private fun send(site: Site) {
         // The stoutest hulls for a town and the fastest for a lane: three sloops lying off Havana
         // are no siege, and a galleon never yet caught a merchantman. Where each of them happens to
         // be does not matter, since they gather at the lair whatever the target.
-        val recruits = world.aiShips.filter { it.role == AiShipRole.PIRATE && !it.laden && !it.hasHadEnough && world.fights.of(it) == null }
+        val recruits = fitForRaid()
             .sortedByDescending { if (site.kind == RaidKind.SIEGE) it.currentHull.toFloat() else it.speed }
             .take(if (site.kind == RaidKind.SIEGE) SIEGE_BAND else LANE_BAND)
         if (recruits.isEmpty()) {
@@ -227,19 +253,12 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             centre = site.centre,
             radius = site.radius,
             secondsRemaining = site.seconds,
-            responseDelay = GameRandom.nextFloat(RESPONSE_MIN_SECONDS, RESPONSE_MAX_SECONDS) *
-                if (site.kind == RaidKind.LANE) WORD_FROM_THE_SEA else 1f,
+            responseDelay = if (site.kind == RaidKind.LANE) GameRandom.nextFloat(RESPONSE_MIN_SECONDS, RESPONSE_MAX_SECONDS) * WORD_FROM_THE_SEA
+                else GameRandom.nextFloat(TOWN_CALLS_MIN_SECONDS, TOWN_CALLS_MAX_SECONDS),
             rallyPoint = world.pirateLairAnchor(),
             kind = site.kind
         )
-        // Anchored at the rally point first, not the target: they gather before they sail.
-        recruits.forEach {
-            raid.draftIn(it, raid.rallyPoint)
-            it.cruisingGround = raid.centre.cpy()
-            keepOnStation(it)
-            world.breakOffChase(it, rest = false)
-        }
-        raid.band.addAll(recruits)
+        recruits.forEach { enlist(raid, it) }
 
         active = raid
         GameLog.log(
@@ -247,6 +266,23 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             "raid forming ${raid.label} (${raid.kind.name.lowercase()}): ${recruits.size} pirates gathering, " +
                 "daring ${"%.2f".format(daring)}, ${raid.secondsRemaining.toInt()}s once on station"
         )
+    }
+
+    /** [pirate] is of the band. Anchored at the rally point first, not the target: they gather before they sail. */
+    private fun enlist(raid: PirateRaid, pirate: AiShip) {
+        raid.draftIn(pirate, raid.rallyPoint)
+        pirate.cruisingGround = raid.centre.cpy()
+        keepOnStation(pirate)
+        world.breakOffChase(pirate, rest = false)
+        raid.band.add(pirate)
+    }
+
+    /** Somebody has been stopped on the way to the rally: another takes her place, if there is one who can be
+     *  there in time. A town is not to be had with three. */
+    private fun fillTheRanks(raid: PirateRaid) {
+        if (raid.kind != RaidKind.SIEGE || raid.pirates(world.aiShips).size >= SIEGE_BAND) return
+        fitForRaid().filter { !raid.holds(it) && it.position.dst(raid.rallyPoint) < it.speed * raid.gatherSecondsLeft * ROUNDABOUT }
+            .maxByOrNull { it.currentHull }?.let { enlist(raid, it) }
     }
 
     /** What a port weighs when the pirates choose: how much has lately changed hands there. The
@@ -313,6 +349,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     // --- the course of a raid -----------------------------------------------------------------
 
     private fun gather(raid: PirateRaid, delta: Float) {
+        fillTheRanks(raid)
         raid.pirates(world.aiShips).forEach(::keepOnStation)
         // Nothing is announced and no clock runs yet: a raid that is still assembling has
         // not happened, and telling the player now sends them out to look at empty sea.
@@ -331,11 +368,20 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     }
 
     private fun takeStation(raid: PirateRaid, band: List<AiShip>) {
+        // Too few have come through for a siege: they go their ways, and nobody ever hears of it.
+        if (raid.kind == RaidKind.SIEGE && band.size < SIEGE_NEEDS) {
+            end(raid, RaidEnding.CALLED_OFF)
+            return
+        }
         raid.phase = RaidPhase.RAIDING
         raid.markAnnounced()
         GameLog.log(GameLog.Category.AI, "raid ${raid.label}: band on station, raiding begins")
         // The course they came by ends in the middle, which for a siege is the harbour itself.
-        if (raid.kind == RaidKind.SIEGE) band.forEach(::dropCourse)
+        if (raid.kind == RaidKind.SIEGE) {
+            band.forEach(::dropCourse)
+            siege.takePosts(raid, band)
+            warnOff(raid)
+        }
         if (concernsPlayer(raid)) {
             raid.told = true
             events.toast(
@@ -352,56 +398,27 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             raid.responseDelay -= delta
             if (raid.responseDelay <= 0f) sendNavalResponse(raid)
         }
-        raid.squadrons.values.forEach { keepLineAhead(it, delta) }
         raid.secondsRemaining -= delta
-        when {
-            raid.kind == RaidKind.LANE -> if (raid.prizes >= FULL_HOLDS || raid.secondsRemaining <= 0f) {
+        if (raid.kind == RaidKind.LANE) {
+            raid.squadrons.values.forEach { keepLineAhead(it, delta) }
+            if (raid.prizes >= FULL_HOLDS || raid.secondsRemaining <= 0f) {
                 end(raid, if (raid.prizes > 0) RaidEnding.LADEN else RaidEnding.EMPTY_HANDED)
             }
-            afloat.size < STORMING_PARTY -> end(raid, RaidEnding.DRIVEN_OFF)
-            raid.secondsRemaining <= 0f -> goIn(raid, afloat)
+            return
         }
+        siege.keepWatch(raid, afloat, delta)
+        siege.relieve(raid, afloat, delta)
+        if (raid.secondsRemaining <= 0f && siege.isReady(raid, afloat)) goIn(raid, afloat)
     }
 
-    /** The siege is over and the band makes for the harbour, leaving everything else alone. */
+    /** The band goes in against the town, and whoever it concerns is told: the sea stands while they read it. */
     private fun goIn(raid: PirateRaid, band: List<AiShip>) {
-        raid.phase = RaidPhase.STORMING
-        raid.secondsRemaining = STORM_SECONDS
-        for (pirate in band) {
-            world.breakOffChase(pirate, rest = false)
-            pirate.giveUpCooldown = maxOf(pirate.giveUpCooldown, STORM_SECONDS)
-            dropCourse(pirate)
+        siege.goIn(raid, band, newWalls = raid.portA in walls)
+        if (raid.told || concernsPlayer(raid)) {
+            raid.told = true
+            events.toast("The pirates are going in against ${raid.portA}! Its fort has opened fire.", ToastIcon.Debt)
         }
-        GameLog.log(GameLog.Category.AI, "raid ${raid.label}: ${band.size} pirates go in")
     }
-
-    /**
-     * What comes of it when those of the band who made it into the harbour meet the town.
-     *
-     * A battered pirate counts for less, so a squadron that sank nobody has still done the town
-     * some good. Kept out, they go home with the town's shot in them.
-     */
-    private fun storm(raid: PirateRaid, inside: List<AiShip>): RaidEnding {
-        val band = inside.fold(0f) { sum, ship -> sum + ship.currentHull.toFloat() / ship.maxHull }
-        val guns = when (Market.townSize(raid.portA)) {
-            TownSize.SMALL -> GUNS_SMALL
-            TownSize.MEDIUM -> GUNS_MEDIUM
-            TownSize.LARGE -> GUNS_LARGE
-        } + (if (raid.portA in walls) GUNS_OF_NEW_WALLS else 0f) + gunsInHarbour(raid.portA)
-        if (GameRandom.nextFloat() * (band + guns) >= band) {
-            inside.forEach { it.currentHull = (it.currentHull / 2).coerceAtLeast(1) }
-            return RaidEnding.BEATEN_BACK
-        }
-        raid.plunder = MarketState.plunder(raid.portA)
-        walls.remove(raid.portA)
-        return RaidEnding.PLUNDERED
-    }
-
-    /** Warships that were in the town when the pirates came. They do not come out one against four, but they
-     *  do not look on either. */
-    private fun gunsInHarbour(town: String): Float = world.merchantmen.inPort
-        .filter { it.ship.role == AiShipRole.MILITARY && it.port.port.name == town }
-        .fold(0f) { sum, berth -> sum + GUNS_OF_A_WARSHIP * berth.ship.currentHull / berth.ship.maxHull }
 
     /**
      * The raid is over. The survivors go home rather than loitering where nobody is raiding any
@@ -414,6 +431,11 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
      */
     private fun end(raid: PirateRaid, ending: RaidEnding) {
         settleEscalation(raid)
+        raid.fort?.let(world.fights::silence)
+        if (ending == RaidEnding.PLUNDERED) {
+            raid.plunder = MarketState.plunder(raid.portA)
+            walls.remove(raid.portA)
+        }
         val survivors = raid.pirates(world.aiShips)
         for (pirate in survivors) {
             pirate.laden = ending == RaidEnding.PLUNDERED || ending == RaidEnding.LADEN
@@ -497,10 +519,11 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     /** Where a raid needs this ship to be, or null if it is not in one. */
     fun destinationFor(ship: AiShip): Vector2? {
         val raid = active?.takeIf { it.holds(ship) } ?: return null
+        if (raid.besieged != null) return siege.destinationFor(raid, ship)
         if (ship.role == AiShipRole.PIRATE) {
             return when (raid.phase) {
                 RaidPhase.GATHERING -> world.pirateBerth()
-                RaidPhase.SAILING, RaidPhase.STORMING -> raid.centre
+                RaidPhase.SAILING, RaidPhase.STORMING, RaidPhase.LOADING -> raid.centre
                 // On station the band opens out and works the whole of the water. Sending them to
                 // the centre itself parks all three on one spot with nothing left to sail to, which
                 // is both wrong (a raid is a patrolled stretch, not a picket) and what the
@@ -508,8 +531,63 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
                 RaidPhase.RAIDING -> stationIn(raid)
             }
         }
-        // A squadron relieving a town makes for the water off it, not for its harbour.
-        return if (raid.kind == RaidKind.SIEGE || raid.contains(ship.position)) stationIn(raid) else raid.centre
+        return if (raid.contains(ship.position)) stationIn(raid) else raid.centre
+    }
+
+    /** Whether [ship] lies at a place of her own in a siege, and has been kept there this tick; or has hove to
+     *  because one of the band has been attacked on the way. */
+    fun lies(ship: AiShip, delta: Float): Boolean {
+        val raid = active?.takeIf { it.holds(ship) } ?: return false
+        val lies = if (raid.besieged != null) siege.lies(raid, ship, delta) else ship.quarry == null && waitsForTheRest(raid, ship)
+        // That is not the lying still the watchdog is there to find.
+        if (lies) ship.layTo()
+        return lies
+    }
+
+    private fun waitsForTheRest(raid: PirateRaid, ship: AiShip): Boolean =
+        raid.phase == RaidPhase.SAILING && ship.role == AiShipRole.PIRATE && raid.pirates(world.aiShips).any {
+            it !== ship && world.fights.of(it)?.isLeaving == false && it.position.dst(ship.position) < Encounters.SIGHT_RADIUS
+        }
+
+    /** Whether [ship] is one of those lying off a town: she stays where she is wanted, and does not look for
+     *  trouble or run from it on her own account. */
+    fun isBesieger(ship: AiShip): Boolean = active?.let { it.besieged != null && ship in it.posts } == true
+
+    fun isTooFarOut(hunter: AiShip, quarry: AiShip): Boolean =
+        active?.takeIf { it.besieged != null }?.let { siege.isTooFarOut(it, hunter, quarry) } == true
+
+    fun mayPursue(ship: AiShip, target: Vector2, tier: Int): Boolean =
+        active?.takeIf { it.besieged != null }?.let { siege.mayPursue(it, ship, target, tier) } ?: true
+
+    fun isInTheThick(ship: AiShip): Boolean =
+        active?.takeIf { it.besieged != null }?.let { siege.isInTheThick(it, ship) } == true
+
+    fun hasNoRefuge(ship: AiShip): Boolean =
+        active?.takeIf { it.besieged != null }?.let { siege.hasNoRefuge(it, ship) } == true
+
+    /**
+     * The besieged water [ship] keeps out of, whatever way she is bound: pirates who are not of the band, so
+     * that every black sail off the town is a besieger's; warships nobody has sent for, who are no match for
+     * five; and the squadron itself, until it has gathered. Merchantmen turn back on their own account, see
+     * [Merchantmen].
+     */
+    fun givesWideBerth(ship: AiShip): PirateRaid? {
+        val raid = active?.takeIf { it.besieged != null } ?: return null
+        val sentFor = raid.holds(ship) && (ship.role == AiShipRole.PIRATE || raid.reliefUnderWay)
+        return raid.takeIf { ship.role != AiShipRole.TRADE && !sentFor }
+    }
+
+    /** Those with business of their own where the siege now is take it elsewhere. */
+    private fun warnOff(raid: PirateRaid) {
+        for (stranger in world.aiShips) {
+            if (stranger.role == AiShipRole.TRADE || raid.holds(stranger)) continue
+            if (stranger.cruisingGround?.let(raid::contains) == true) {
+                stranger.cruisingGround = null
+                if (stranger.voyage == PirateVoyage.CRUISING) stranger.voyage = PirateVoyage.TRANSIT
+            }
+            if (stranger.boundFor == raid.portA) stranger.boundFor = ""
+            if (stranger.quarry == null && world.fights.of(stranger) == null) dropCourse(stranger)
+        }
     }
 
     /** Somewhere to be inside the raid - sailable, and actually within the circle rather than
@@ -637,6 +715,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             harboured.firstOrNull { it.ship === ship }?.let { it.secondsLeft = 0f }
         }
         raid.squadrons.getOrPut(faction) { mutableListOf() }.addAll(squadron)
+        if (raid.kind == RaidKind.SIEGE) siege.callOut(raid, squadron)
         GameLog.log(
             GameLog.Category.AI,
             "raid ${raid.label}: ${faction.displayName} sent ${squadron.size} warships (wave strength $strength)"
@@ -676,6 +755,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     private fun keepFormation(raid: PirateRaid, delta: Float) {
         val afloat = raid.pirates(world.aiShips)
         afloat.forEach(::keepOnStation)
+        siege.standByEachOther(afloat)
         val head = raid.leader(afloat) ?: return
         if (head.path.isEmpty() || head.pathIndex >= head.path.size) world.retargetAiShip(head)
         keepLineAhead(listOf(head) + raid.followers(afloat), delta)
@@ -711,7 +791,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             if (station < 0) return@forEachIndexed // the wake is not long enough to hold station in yet
             val post = wake[station]
 
-            if (follower.position.dst(post) > FORMATION_REJOIN_DISTANCE) {
+            if (follower.position.dst(post) > FORMATION_REJOIN_DISTANCE || !world.worldMap.openRun(follower.position, post, inshore = true)) {
                 // Straggling badly - far enough off the line that steering straight at it could
                 // mean crossing land. Rejoin by a real route, and not more than once a second.
                 follower.repathCooldown -= delta

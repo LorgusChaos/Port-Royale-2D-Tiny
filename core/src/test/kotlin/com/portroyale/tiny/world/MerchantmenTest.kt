@@ -12,6 +12,7 @@ import java.io.File
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -328,7 +329,7 @@ class MerchantmenTest {
                 val bound = (0 until 360 step 30)
                     .map { Vector2(420f, 0f).rotateDeg(it.toFloat()).add(town.approachPoint) }
                     .filter { worldMap.isWater(it.x, it.y) }
-                    .map { at -> trader("Cartagena", hold = Good.SPICES, boundFor = name).also { it.position.set(at) } }
+                    .map { at -> trader("Cartagena", hold = Good.SPICES, boundFor = name).also { it.position.set(at); it.temper = Temper.EVEN } }
                 besiege(name)
                 val turned = HashSet<AiShip>()
                 val watched = bound.toMutableSet()
@@ -339,7 +340,8 @@ class MerchantmenTest {
                     for (ship in watched) {
                         if (ship.boundFor != name) turned += ship
                         val off = ship.position.dst(town.approachPoint)
-                        assertTrue(off > 238f, "$name: $off off, among the pirates")
+                        // Give or take what she bears away for another who has turned back.
+                        assertTrue(off > 225f, "$name: $off off, among the pirates")
                     }
                 }
                 assertTrue(turned.size >= bound.size / 2, "$name: only ${turned.size} of ${bound.size} turned back")
@@ -347,6 +349,28 @@ class MerchantmenTest {
                 world.aiShips.clear()
                 trade.inPort.clear()
             }
+        }
+    }
+
+    @Test
+    fun `one captain in ten does not turn back, and tries to slip through`() {
+        GameRandom.withSeed(SEED) {
+            val town = port("Port Royal")
+            val at = Vector2(420f, 0f).rotateDeg(300f).add(town.approachPoint)
+            besiege("Port Royal")
+            fun holdsOn(boldness: Float): Boolean {
+                world.aiShips.clear()
+                val ship = trader("Cartagena", hold = Good.SPICES, boundFor = "Port Royal")
+                ship.position.set(at)
+                ship.temper = Temper(boldness, 0.5f)
+                trade.inPort.clear()
+                repeat(400) {
+                    if (ship in world.aiShips && ship.boundFor == "Port Royal") step()
+                }
+                return trade.inPort.any { it.ship === ship && it.port === town }
+            }
+            assertFalse(holdsOn(0.85f))
+            assertTrue(holdsOn(0.95f), "the boldest of them turned back like the rest")
         }
     }
 

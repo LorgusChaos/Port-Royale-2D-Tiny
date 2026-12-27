@@ -80,7 +80,9 @@ import com.portroyale.tiny.world.GameSpeed
 import com.portroyale.tiny.world.MapProjection
 import com.portroyale.tiny.world.PirateSea
 import com.portroyale.tiny.world.GameWorld
+import com.portroyale.tiny.world.PirateRaid
 import com.portroyale.tiny.world.RaidKind
+import com.portroyale.tiny.world.RaidPhase
 import com.portroyale.tiny.world.ResolvedPort
 import com.portroyale.tiny.world.ToastIcon
 import com.portroyale.tiny.world.WorldEvents
@@ -121,6 +123,7 @@ private const val LIVED_IN_SECONDS = 30 * 60f
  *  for ever. */
 private const val SIEGE_SHOT_TICK_SECONDS = 0.25f
 private const val SIEGE_SHOT_LIMIT_SECONDS = 30 * 60f
+private const val SIEGE_SHOT_SETTLES_SECONDS = 40f
 private const val DOCKED_GLOW_MIN_SIZE = 50f
 private const val DOCKED_GLOW_MAX_SIZE = 90f
 private const val DOCKED_GLOW_MIN_ALPHA = 0.5f
@@ -526,6 +529,11 @@ class PortRoyaleGame(
             world.routeBudget = ROUTES_PER_FRAME
             world.update(SIEGE_SHOT_TICK_SECONDS, SIEGE_SHOT_TICK_SECONDS)
             seconds += SIEGE_SHOT_TICK_SECONDS
+        }
+        // And until each of them lies at her post.
+        repeat((SIEGE_SHOT_SETTLES_SECONDS / SIEGE_SHOT_TICK_SECONDS).toInt()) {
+            world.routeBudget = ROUTES_PER_FRAME
+            world.update(SIEGE_SHOT_TICK_SECONDS, SIEGE_SHOT_TICK_SECONDS)
         }
         world.putToSea()
         eventToastUI.clear()
@@ -1713,7 +1721,8 @@ class PortRoyaleGame(
         val wreck = if (ship != null) null else world.wreckage.afloat.firstOrNull {
             it.position.dst(cursor) <= maxOf(SHIP_UNDER_CURSOR_RADIUS, SHIP_UNDER_CURSOR_PX * worldUnitsPerScreenPixel())
         }
-        val text = ship?.title ?: wreck?.let { "What is left of ${it.of}" } ?: return
+        val text = ship?.title
+            ?: wreck?.let { "What is left of ${it.of}" + if (it.isWorthStoppingFor) "" else ": nothing but planks" } ?: return
         val at = ship?.position ?: wreck?.position ?: return
         shipNameFont.data.setScale(portLabelWorldHeight() / portLabelBaseLineHeight)
         val layout = GlyphLayout(shipNameFont, text)
@@ -1805,6 +1814,7 @@ class PortRoyaleGame(
 
     private fun drawRaidLabel() {
         val raid = world.raids.active?.takeIf { it.announced } ?: return
+        if (raid.phase >= RaidPhase.STORMING) return drawStormLabel(raid)
         val scale = portLabelWorldHeight() * RAID_LABEL_SCALE / portLabelBaseLineHeight
         portLabelFont.data.setScale(scale)
         portLabelFont.color = RAID_LABEL_COLOR
@@ -1818,6 +1828,14 @@ class PortRoyaleGame(
             if (town != null) town.y + PORT_ICON_HEIGHT * 0.6f + layout.height * 1.6f else raid.centre.y + raid.radius - layout.height
         )
         portLabelFont.color = Color.BLACK
+    }
+
+    /** Over the town that is being stormed, and over the bar that shows what is left of its walls. */
+    private fun drawStormLabel(raid: PirateRaid) {
+        val town = resolvedPorts.firstOrNull { it.port.name == raid.portA }?.worldPos ?: return
+        shipNameFont.data.setScale(portLabelWorldHeight() * RAID_LABEL_SCALE * 1.2f / portLabelBaseLineHeight)
+        val layout = GlyphLayout(shipNameFont, "Storm!")
+        shipNameFont.draw(batch, "Storm!", town.x - layout.width / 2f, town.y + PORT_ICON_HEIGHT * 0.8f + layout.height + 14f * worldUnitsPerScreenPixel())
     }
 
     private fun drawPirateSeaLabel() {

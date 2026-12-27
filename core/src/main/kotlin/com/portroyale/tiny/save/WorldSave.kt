@@ -8,9 +8,11 @@ import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.world.AiShip
 import com.portroyale.tiny.world.AiShipRole
+import com.portroyale.tiny.world.Battery
 import com.portroyale.tiny.world.CaptainFighter
 import com.portroyale.tiny.world.Fighter
 import com.portroyale.tiny.world.FleetPathEntry
+import com.portroyale.tiny.world.Fort
 import com.portroyale.tiny.world.GameWorld
 import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.NavMode
@@ -54,6 +56,8 @@ class WorldSaveData {
     var hasRaid: Boolean = false
     var raid: RaidSaveEntry = RaidSaveEntry()
     var secondsUntilNextRaid: Float = 0f
+    /** What the raid that is due is to be: 1 a town, 0 the ships at sea, -1 nothing is due. */
+    var raidPlan: Int = -1
     var navalEscalation: MutableMap<String, Int> = mutableMapOf()
     /** What the pirates are in the mood for, and the towns with new walls. Absent from a save from
      *  before raids had causes, which goes on with pirates in ordinary spirits. */
@@ -91,11 +95,13 @@ class WorldSaveData {
     var pendingEncounterId: Int = -1
 }
 
-/** A ship in a fight, or just clear of one: one of the world's by [shipId], or a captain's by [captain].
+/** A ship in a fight, or just clear of one: one of the world's by [shipId], or a captain's by [captain]; or
+ *  the [battery] of the fort that is being stormed.
  *  [foe] is the place of her enemy in the same list. */
 class FighterSaveEntry {
     var shipId: Int = -1
     var captain: Int = -1
+    var battery: Int = -1
     var foe: Int = -1
     var reload: Float = 0f
     var side: Int = 1
@@ -200,6 +206,7 @@ class AiShipSaveEntry {
     var anchor: FloatArray = FloatArray(0)
     var outbound: Boolean = true
     var attackCooldown: Float = 0f
+    var lyingFor: Float = 0f
     var avoidedThreatId: Int = -1
     var threatCheckCooldown: Float = 0f
     var giveUpCooldown: Float = 0f
@@ -244,6 +251,18 @@ class RaidSaveEntry {
     var marks: FloatArray = FloatArray(0)
     var markWasPirate: BooleanArray = BooleanArray(0)
     var squadrons: MutableList<SquadronSaveEntry> = mutableListOf()
+    /** A siege since M17d: the besiegers' posts by ship, the squadron's gathering place, and the walls of the
+     *  town while they are being stormed (0 when they are not). */
+    var postIds: IntArray = IntArray(0)
+    var posts: FloatArray = FloatArray(0)
+    var lookCooldown: Float = 0f
+    var muster: FloatArray = FloatArray(0)
+    var musterPatience: Float = 0f
+    var reliefUnderWay: Boolean = false
+    var fortWalls: Int = 0
+    var fortGuns: Int = 0
+    var fortLeft: Int = 0
+    var relieved: Boolean = false
 }
 
 class SquadronSaveEntry {
@@ -278,6 +297,7 @@ object WorldSave {
             data.raid = capture(raid)
         }
         data.secondsUntilNextRaid = raids.quietLeft
+        data.raidPlan = raids.plan?.let { if (it) 1 else 0 } ?: -1
         data.navalEscalation = raids.navalEscalation.entries.associate { it.key.name to it.value }.toMutableMap()
         data.pirateDaring = raids.daring
         data.walls = raids.walls.toMutableMap()
@@ -415,6 +435,7 @@ object WorldSave {
                 when (fighter) {
                     is ShipFighter -> shipId = fighter.ship.id
                     is CaptainFighter -> captain = player.captains.indexOf(fighter.captain)
+                    is Battery -> battery = fighter.fort.batteries.indexOf(fighter)
                 }
                 foe = engaged.indexOf(fighter.foe)
                 reload = fighter.reload
@@ -431,6 +452,7 @@ object WorldSave {
             val captain = player.captains.getOrNull(entry.captain)
             val vessel = captain?.let { player.ownedShips.find { ship -> ship.id == it.shipId } }
             when {
+                entry.battery >= 0 -> world.raids.active?.fort?.batteries?.getOrNull(entry.battery)
                 captain != null && vessel != null -> CaptainFighter(captain, vessel, world)
                 else -> byId[entry.shipId]?.let { ShipFighter(it, world) }
             }
@@ -584,6 +606,7 @@ object WorldSave {
         anchor = point(ship.anchor)
         outbound = ship.outbound
         attackCooldown = ship.attackCooldown
+        lyingFor = ship.lyingFor
         avoidedThreatId = ship.avoidedThreat?.id ?: -1
         threatCheckCooldown = ship.threatCheckCooldown
         giveUpCooldown = ship.giveUpCooldown
@@ -651,6 +674,7 @@ object WorldSave {
         ship.anchor = pointOf(entry.anchor) ?: at.cpy()
         ship.outbound = entry.outbound
         ship.attackCooldown = entry.attackCooldown
+        ship.lyingFor = entry.lyingFor
         ship.threatCheckCooldown = entry.threatCheckCooldown
         ship.giveUpCooldown = entry.giveUpCooldown
         ship.isPursuing = entry.isPursuing
@@ -678,6 +702,7 @@ object WorldSave {
         val raids = world.raids
         raids.active = if (data.hasRaid) restoreRaid(data.raid, world, byId) else null
         raids.quietLeft = data.secondsUntilNextRaid
+        raids.plan = data.raidPlan.takeIf { it >= 0 }?.let { it == 1 }
         raids.daring = data.pirateDaring
         raids.navalEscalation.clear()
         for ((name, level) in data.navalEscalation) {
@@ -720,6 +745,18 @@ object WorldSave {
                 this.ships = ships.map { it.id }.toIntArray()
             }
         }.toMutableList()
+        postIds = raid.posts.keys.map { it.id }.toIntArray()
+        posts = path(raid.posts.values.toList())
+        lookCooldown = raid.lookCooldown
+        muster = point(raid.muster)
+        musterPatience = raid.musterPatience
+        reliefUnderWay = raid.reliefUnderWay
+        relieved = raid.relieved
+        raid.fort?.let { fort ->
+            fortWalls = fort.walls
+            fortGuns = fort.guns
+            fortLeft = fort.left
+        }
     }
 
     /** The raid back with the ships it holds; members that did not come back are simply not in
@@ -762,6 +799,25 @@ object WorldSave {
         for (squadron in entry.squadrons) {
             val faction = Faction.entries.firstOrNull { it.name == squadron.faction } ?: continue
             raid.squadrons[faction] = squadron.ships.asList().mapNotNull { byId[it] }.toMutableList()
+        }
+        val posts = pathOf(entry.posts)
+        entry.postIds.forEachIndexed { index, shipId -> byId[shipId]?.let { raid.posts[it] = posts.getOrNull(index) ?: return@let } }
+        raid.lookCooldown = entry.lookCooldown
+        raid.muster = pointOf(entry.muster)
+        raid.musterPatience = entry.musterPatience
+        raid.reliefUnderWay = entry.reliefUnderWay
+        raid.relieved = entry.relieved
+        if (raid.kind == RaidKind.SIEGE && raid.responseSent && raid.muster == null && raid.squadrons.values.any { it.isNotEmpty() }) {
+            // Called out by a build that had no gathering place for them: they are on their way in.
+            raid.muster = raid.centre.cpy()
+            raid.reliefUnderWay = true
+        }
+        val town = world.ports.firstOrNull { it.port.name == entry.portA }
+        if (entry.fortWalls > 0 && town != null) raid.fort = Fort(town, entry.fortWalls, entry.fortGuns, entry.fortLeft)
+        if (raid.phase == RaidPhase.STORMING && raid.fort == null) {
+            // Saved in the middle of a storm as they were before M17d. They draw up for it anew.
+            raid.phase = RaidPhase.RAIDING
+            raid.secondsRemaining = 0f
         }
         return raid
     }

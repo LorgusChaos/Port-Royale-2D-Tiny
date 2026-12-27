@@ -17,7 +17,8 @@ Usage (from the repo root; needs: pip install -r tools/art/requirements.txt):
 
 How it tells land from water: sea, shallows and surf are bluer than they are red, sand and forest are
 not. The pale banks of the Bahamas are neither, being nearly white, and are taken for shallows: that
-is what they are.
+is what they are. And an islet a dozen units across is mostly surf, with too little sand in the middle of it to
+count: it is known by being small, pale all over, and sand at heart.
 
 One square of the mask is one square of the game's own chart, CELL units wide, and is land as soon as
 a tenth of it is painted land - a ship is steered by squares, and a square that is mostly water still
@@ -41,6 +42,9 @@ PALE = 185  # no channel darker than this: the white of a bank, not of sand
 PALE_LEAST_BLUE = -14
 LAND_SHARE = 0.10
 WATER_SPECK, LAND_SPECK = 60, 12  # square units: a puddle ashore, a stroke of the brush at sea
+SURF_BLUE, SURF_LIGHT = 80, 55  # surf: no bluer than this over red, and no channel darker than this
+ISLET_LEAST, ISLET_MOST = 45, 300  # square units, surf and all
+ISLET_ON_THE_CHART = 0.25  # with this much of it painted land it is found without this
 
 
 def painted_water(painting: Image.Image) -> np.ndarray:
@@ -50,7 +54,24 @@ def painted_water(painting: Image.Image) -> np.ndarray:
     pale = (np.min(rgb, axis=2) > PALE) & (b - r > PALE_LEAST_BLUE)
     water = (b - r > BLUER_THAN_RED) | pale
     water &= ~specks(water, WATER_SPECK)
-    return water | specks(~water, LAND_SPECK)
+    water |= specks(~water, LAND_SPECK)
+    return water & ~islets(rgb, water)
+
+
+def islets(rgb: np.ndarray, water: np.ndarray) -> np.ndarray:
+    """The islets that are more surf than sand, with their surf: a ship is not to be seen lying on one."""
+    redness = rgb[..., 2] - rgb[..., 0]
+    surf = (redness < SURF_BLUE) & (rgb.min(axis=2) > SURF_LIGHT)
+    labels, _ = ndimage.label(ndimage.binary_closing(surf, iterations=2))
+    size = np.bincount(labels.ravel())
+    found = np.zeros(water.shape, bool)
+    for number, place in enumerate(ndimage.find_objects(labels), 1):
+        if not ISLET_LEAST <= size[number] <= ISLET_MOST:
+            continue
+        here = labels[place] == number
+        if redness[place][here].min() <= BLUER_THAN_RED and (~water)[place][here].mean() < ISLET_ON_THE_CHART:
+            found[place] |= here
+    return found
 
 
 def specks(what: np.ndarray, smaller_than: int) -> np.ndarray:

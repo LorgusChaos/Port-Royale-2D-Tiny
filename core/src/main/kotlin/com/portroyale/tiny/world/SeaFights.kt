@@ -16,6 +16,14 @@ const val GUN_RANGE = 40f
 /** How far off the enemy a ship in a fight likes to be, and as far as her guns carry. */
 private const val BROADSIDE_RANGE = 38f
 private const val GUNSHOT = 58f
+/** A besieger lets a fight take her this far from her post, and then goes about if her course is this much, in
+ *  degrees, off the way back. */
+private const val NEAR_HER_POST = 45f
+private const val LEADS_AWAY = 105f
+/** The guns on a fort's walls stand higher, and carry further; and a town is not to be missed from as far off.
+ *  The fort hits four times in five. */
+private const val FORT_RANGE = 85f
+private const val FORT_MISS_CHANCE = 0.2f
 /** An enemy further off than this is no longer in the same fight. */
 private const val SAME_FIGHT = 95f
 /** Seconds from one broadside to the next, give or take. */
@@ -34,7 +42,7 @@ private const val PARTING_SHOT_MOST = 2f
 /** And is clear of it after this: no enemy loads twice while she is making sail. */
 private const val PARTING_SECONDS = RELOAD_SECONDS
 /** More ships than this do not fire at one: she would be gone before anybody saw who sank her. */
-private const val MOST_ON_ONE = 2
+internal const val MOST_ON_ONE = 2
 /** Sail is shortened for a fight. */
 private const val FIGHTING_PACE = 0.6f
 private const val SHORTEN_SAIL_WITHIN = 60f
@@ -189,8 +197,8 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         return one.foe === other || other.foe === one
     }
 
-    /** How many ships have [fighter] under fire. */
-    fun attackersOn(fighter: Fighter): Int = engaged.count { it.foe === fighter && !it.isLeaving }
+    /** How many ships have [fighter] under fire. The guns of a fort fire at whom they like. */
+    fun attackersOn(fighter: Fighter): Int = engaged.count { it.foe === fighter && !it.isLeaving && it !is Battery }
 
     /** Whether one more could join in on [ship]: not when two are at her already, nor when she is making off. */
     fun hasRoomOn(ship: AiShip): Boolean = of(ship)?.let { !it.isLeaving && attackersOn(it) < MOST_ON_ONE } ?: true
@@ -204,6 +212,27 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
 
     fun open(hunter: AiShip, captain: Captain, vessel: OwnedShip) {
         join(of(hunter) ?: ShipFighter(hunter, world), of(captain) ?: CaptainFighter(captain, vessel, world))
+    }
+
+    /** [ship] fires on the walls that [battery] stands on. */
+    fun open(ship: AiShip, battery: Battery) {
+        join(of(ship) ?: ShipFighter(ship, world), battery)
+    }
+
+    /** The guns of [fort] are manned, and will fire at whoever is in reach of them; or fall silent. */
+    fun man(fort: Fort) {
+        for (battery in fort.batteries) {
+            battery.reload = GameRandom.nextFloat(0f, RELOAD_SECONDS)
+            engaged += battery
+        }
+    }
+
+    fun silence(fort: Fort) = fort.batteries.forEach(::remove)
+
+    /** [ship] breaks off of her own accord, whole as she is. */
+    fun giveUp(ship: AiShip) {
+        val fighter = of(ship)?.takeIf { !it.isLeaving } ?: return
+        breakOff(fighter, fighter.foe ?: fighter)
     }
 
     private fun join(attacker: Fighter, target: Fighter) {
@@ -253,9 +282,9 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         for (fighter in engaged.toList()) if (!isAbout(fighter)) remove(fighter)
         // Nobody fires into a harbour or out of one, so that two who drifted into its water would go round each
         // other there for ever. Whoever comes in is out of the fight.
-        for (fighter in engaged.toList()) if (!fighter.isLeaving && world.isNearAnyPort(fighter.position)) standDown(fighter)
-        for (fighter in engaged) if (!fighter.isLeaving) keepOrChooseFoe(fighter)
-        for (fighter in engaged.filter { !it.isLeaving && it.foe == null }) standDown(fighter)
+        for (fighter in engaged.toList()) if (!fighter.isLeaving && isInHarbour(fighter)) standDown(fighter)
+        for (fighter in engaged.toList()) if (!fighter.isLeaving) keepOrChooseFoe(fighter)
+        for (fighter in engaged.filter { !it.isLeaving && it.foe == null && it !is Battery }) standDown(fighter)
         for (fighter in engaged.toList()) {
             when {
                 fighter.isLeaving -> {
@@ -263,6 +292,7 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
                     when (fighter) {
                         is ShipFighter -> makeOff(fighter.ship, slice)
                         is CaptainFighter -> fighter.look()
+                        is Battery -> Unit
                     }
                     if (!fighter.isLeaving) remove(fighter)
                 }
@@ -275,8 +305,17 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         for (fighter in engaged.toList()) if (fighter in engaged && !fighter.isLeaving) serveGuns(fighter, slice)
     }
 
+    /** Whether [fighter] is in the safe water of a harbour, which that of a town under fire is not for those who
+     *  fight there. */
+    private fun isInHarbour(fighter: Fighter): Boolean = when (fighter) {
+        is Battery -> false
+        is ShipFighter -> world.isNearAnyPort(fighter.position) && !world.raids.hasNoRefuge(fighter.ship)
+        is CaptainFighter -> world.isNearAnyPort(fighter.position)
+    }
+
     /** Whether she is still at sea at all. A captain may have been called home from the middle of a fight. */
     private fun isAbout(fighter: Fighter): Boolean = when (fighter) {
+        is Battery -> world.raids.active?.fort === fighter.fort
         is ShipFighter -> world.aiShips.any { it === fighter.ship }
         is CaptainFighter -> fighter.captain in world.player.captains && fighter.captain.shipId == fighter.vessel.id
     }
@@ -288,6 +327,7 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
      * has drawn the pirate off, the merchantman slips away.
      */
     private fun keepOrChooseFoe(fighter: Fighter) {
+        if (fighter is Battery) return chooseTarget(fighter)
         if (onlyDefendsHerself(fighter) && engaged.none { it.foe === fighter }) {
             fighter.foe = null
             return
@@ -302,8 +342,22 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         if (next != null) train(fighter, next)
     }
 
+    /** A battery fires at one of the pirates in reach, and the next time perhaps at another. */
+    private fun chooseTarget(battery: Battery) {
+        val now = battery.foe
+        if (now != null && now in engaged && battery.reload > 0f && battery.position.dst(now.position) <= FORT_RANGE) return
+        val raid = world.raids.active
+        val reach = world.aiShips.filter { it.role == AiShipRole.PIRATE && raid?.holds(it) == true && it.position.dst(battery.position) <= FORT_RANGE }
+        battery.foe = null
+        if (reach.isEmpty()) return
+        val target = GameRandom.pick(reach)
+        // On her way in still: she is in the fight from the first shot at her.
+        if (of(target) == null) open(target, battery)
+        battery.foe = of(target)
+    }
+
     private fun onlyDefendsHerself(fighter: Fighter): Boolean =
-        fighter !is ShipFighter || fighter.ship.role == AiShipRole.TRADE
+        fighter is CaptainFighter || fighter is ShipFighter && fighter.ship.role == AiShipRole.TRADE
 
     private fun seeksOut(fighter: Fighter, other: Fighter): Boolean {
         if (fighter !is ShipFighter || other !is ShipFighter) return false
@@ -316,7 +370,7 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         remove(fighter)
         when (fighter) {
             is ShipFighter -> world.fightOver(fighter.ship)
-            is CaptainFighter -> Unit // the leg goes on from where it stopped
+            is CaptainFighter, is Battery -> Unit // the leg goes on from where it stopped
         }
     }
 
@@ -327,11 +381,13 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
     private fun manoeuvre(fighter: ShipFighter, slice: Float) {
         val foe = fighter.foe ?: return
         val ship = fighter.ship
+        if (foe is Battery) return drawUp(ship, foe, slice)
         val range = ship.position.dst(foe.position)
         val towards = bearing(fighter, foe)
         if (!openWater(ship, towards + fighter.side * SQUARE_TURN) && openWater(ship, towards - fighter.side * SQUARE_TURN)) {
             fighter.side = -fighter.side // there is a shore that way
         }
+        world.raids.active?.posts?.get(ship)?.let { keepNearPost(fighter, it, towards) }
         val turnAway = (TURN_AT_RANGE - (range - BROADSIDE_RANGE) / TURN_SPREAD).coerceIn(0f, TURN_MOST) * SQUARE_TURN
         var course = towards + fighter.side * turnAway
         for (other in world.aiShips) {
@@ -344,6 +400,40 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         }
         val hull = if (range < SHORTEN_SAIL_WITHIN) ShortenedSail(ship) else ship
         Pilot.steer(hull, MathUtils.cosDeg(course), MathUtils.sinDeg(course), slice, world.worldMap::isWater)
+    }
+
+    /**
+     * Two ships that lie broadside to broadside run on side by side, and a fight goes off across the sea at a good
+     * pace. Not from a siege: a besieger whose way leads off from her [post] goes about on the other tack, so
+     * that it stays where the others can come to her help.
+     */
+    private fun keepNearPost(fighter: ShipFighter, post: Vector2, towards: Float) {
+        val ship = fighter.ship
+        if (ship.position.dst(post) < NEAR_HER_POST) return
+        val home = bearing(ship.position, post)
+        val nowOff = abs(Helm.shortestTurn(towards + fighter.side * SQUARE_TURN, home))
+        val thenOff = abs(Helm.shortestTurn(towards - fighter.side * SQUARE_TURN, home))
+        if (nowOff <= LEADS_AWAY || thenOff >= 180f - LEADS_AWAY || !openWater(ship, towards - fighter.side * SQUARE_TURN)) return
+        fighter.side = -fighter.side
+        // And whoever is fighting her goes about with her, or they would lose each other.
+        fighter.foe?.takeIf { it.foe === fighter }?.let { it.side = -it.side }
+    }
+
+    /** Before the walls there is no going round: a ship takes her place in the line, broadside to the town, and
+     *  stays there. */
+    private fun drawUp(ship: AiShip, battery: Battery, slice: Float) {
+        val place = world.raids.active?.posts?.get(ship) ?: return
+        val off = ship.position.dst(place)
+        if (off > 10f) {
+            val hull = ShortenedSail(ship)
+            if (off > 30f) Pilot.steer(hull, place.x - ship.position.x, place.y - ship.position.y, slice, world.worldMap::isWater)
+            else Pilot.edgeInto(hull, place, pace = 1f, slice, world.worldMap::isWater)
+            return
+        }
+        val towards = bearing(ship.position, battery.position)
+        val toPort = abs(Helm.shortestTurn(ship.headingDeg, towards + SQUARE_TURN))
+        val square = towards + if (toPort <= 90f) SQUARE_TURN else -SQUARE_TURN
+        ship.headingDeg = Helm.turnToward(ship.headingDeg, square, ship.turnRate * slice)
     }
 
     /** She is on her course home already, but it takes a while to get all sail on her, and until then she is
@@ -369,7 +459,7 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
         if (fighter.reload > 0f) return
         val foe = fighter.foe ?: return
         // Nobody fires on a ship in harbour water, or further off than the guns carry.
-        if (fighter.position.dst(foe.position) > GUNSHOT || world.isNearAnyPort(foe.position)) return
+        if (fighter.position.dst(foe.position) > (if (fighter is Battery || foe is Battery) FORT_RANGE else GUNSHOT) || isInHarbour(foe)) return
         val offSquare = abs(abs(Helm.shortestTurn(fighter.headingDeg, bearing(fighter, foe))) - SQUARE_TURN)
         if (fighter is ShipFighter && offSquare > BROADSIDE_ARC && fighter.reload > -BROADSIDE_PATIENCE) return
         // What is left of the slice counts towards the next one, so that the rate of fire is the same at
@@ -379,7 +469,8 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
     }
 
     private fun broadside(fighter: Fighter, foe: Fighter) {
-        val missChance = (MISS_CHANCE + foe.maneuverability * EVASION_PER_MANEUVER).coerceAtMost(MAX_ENEMY_MISS_CHANCE)
+        val missChance = if (fighter is Battery) FORT_MISS_CHANCE
+            else (MISS_CHANCE + foe.maneuverability * EVASION_PER_MANEUVER).coerceAtMost(MAX_ENEMY_MISS_CHANCE)
         val hit = GameRandom.nextFloat() >= missChance
         if (hit) foe.hurt(GameRandom.nextIntInclusive(fighter.minDamage, fighter.maxDamage))
         events.broadside(fighter, foe, hit)
@@ -394,14 +485,15 @@ class SeaFights(private val world: GameWorld, private val events: WorldEvents) {
 
     private fun isAtWork(fighter: Fighter): Boolean =
         fighter is ShipFighter && fighter.ship.role == AiShipRole.PIRATE &&
-            (fighter.foe as? ShipFighter)?.ship?.role == AiShipRole.TRADE
+            (fighter.foe is Battery || (fighter.foe as? ShipFighter)?.ship?.role == AiShipRole.TRADE)
 
     private fun goesDown(fighter: Fighter, victor: Fighter) {
+        if (fighter is Battery) return silence(fighter.fort) // what becomes of the town is for the raid to say
         remove(fighter)
         world.sunkInFight(fighter, victor)
     }
 
-    /** She has had enough. Whoever has her under fire may send one more after her. */
+    /** She has had enough, or knows she soon would. Whoever has her under fire may send one more after her. */
     private fun breakOff(fighter: Fighter, from: Fighter) {
         fighter.leavingFor = PARTING_SECONDS
         fighter.foe = null

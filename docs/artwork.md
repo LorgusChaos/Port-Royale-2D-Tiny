@@ -33,9 +33,11 @@ Any new or replaced picture goes through the `art` skill (`.claude/skills/art/SK
 - **The map is two files.** `assets/maps/caribbean.jpg` is what the player sees;
   `assets/maps/caribbean_mask.png`, white for sea, is what ships are steered by. The second is made from
   the first by `python tools/art/land_mask.py` and never drawn by hand. Repaint any piece of the coast
-  and run it again; `LandMaskTest` fails if the two have come apart. Harbours move with the coast a
+  and run it again; `LandMaskTest` fails if the two have come apart. An islet that is more surf than sand is
+  easily missed: the script looks for small pale spots with sand at heart, and `--preview` shows what it found. Harbours move with the coast a
   little, so run the whole of `:core:test` after it.
-- What floats where a ship went down, `assets/sprites/sea/wreckage.png`, is put together by
+- What floats where a ship went down, `assets/sprites/sea/wreckage.png` and, with nothing to be had from it,
+  `assets/sprites/sea/planks.png`, is put together by
   `python tools/art/wreckage.py` out of the painted barrel of the hold, then bled. A painted one can take
   its place under the same name.
 - `AssetIntegrityTest` (part of `:core:test`) fails on missing paths, opaque backgrounds, unbled

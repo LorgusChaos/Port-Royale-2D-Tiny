@@ -329,6 +329,117 @@ class WorldSaveTest {
         }
     }
 
+    /** A siege as it is at this moment: who lies where, the squadron, the walls, and who fires at whom. */
+    private fun siegeOf(world: GameWorld): String {
+        val raid = world.raids.active ?: return "over: ${world.raids.latest?.ending}"
+        return buildString {
+            append("${raid.phase} ${raid.secondsRemaining} ${raid.lookCooldown} ${raid.muster} ${raid.musterPatience} ${raid.reliefUnderWay} ${raid.relieved}\n")
+            for ((ship, post) in raid.posts) append("${ship.name} for $post at ${ship.position} ${ship.currentHull} ${ship.headingDeg}\n")
+            for ((flag, ships) in raid.squadrons) append("$flag ${ships.map { "${it.name} at ${it.position} ${raid.holds(it)}" }}\n")
+            raid.fort?.let { append("${it.town.port.name} ${it.left}/${it.walls} ${it.guns}\n") }
+            for (f in world.fights.engaged) append("${f.called} ${f.kind} ${f.reload} at ${f.foe?.called} ${f.foe?.position}\n")
+        }
+    }
+
+    @Test
+    fun `a siege, a squadron and a storm load as they were, and go on the same`() {
+        for (storming in listOf(false, true)) GameRandom.withSeed(SEED) {
+            MarketState.openForTrade()
+            val world = busyWorld()
+            world.raids.active!!.releaseAll()
+            world.raids.active = null
+            for (ship in world.aiShips) if (ship.role == AiShipRole.PIRATE) ship.currentHull = ship.maxHull
+            val town = port("Santo Domingo")
+            world.raids.besiege(town)
+            val raid = world.raids.active!!
+            raid.band.forEach { it.position.set(raid.rallyPoint) }
+            world.raids.update(TICK)
+            raid.band.forEach { it.position.set(town.approachPoint) }
+            world.raids.update(TICK)
+            assertEquals(RaidPhase.RAIDING, raid.phase)
+            raid.posts.forEach { (pirate, post) -> pirate.position.set(post) }
+            // Without a squadron in the storm, which waits for a fight at sea to be over.
+            raid.responseDelay = if (storming) 9999f else 0f
+            step(world, 20)
+            assertEquals(!storming, raid.squadrons.isNotEmpty() && raid.muster != null)
+            if (storming) {
+                world.aiShips.removeAll { it.role == AiShipRole.MILITARY }
+                raid.secondsRemaining = 0f
+                step(world, 1)
+                raid.posts.forEach { (pirate, place) -> pirate.position.set(place) }
+                step(world, (12f / TICK).toInt())
+                assertTrue(raid.fort!!.left < raid.fort!!.walls && world.fights.engaged.size > 4, siegeOf(world))
+            }
+
+            val back = roundTrip(world)
+            assertEquals(siegeOf(world), siegeOf(back))
+
+            val idsFrom = AiShip.nextId
+            val stores = MarketState.snapshot()
+            val demand = MarketState.demandSnapshot()
+            val swings = MarketState.swingSnapshot()
+            GameRandom.withSeed(SEED + 2) { step(world, 100) }
+            AiShip.nextId = idsFrom
+            MarketState.restore(stores, demand, swings)
+            GameRandom.withSeed(SEED + 2) { step(back, 100) }
+            assertEquals(siegeOf(world), siegeOf(back), "storming: $storming")
+        }
+    }
+
+    @Test
+    fun `a siege from before the pirates had posts is given them, and a storm from then begins anew`() {
+        GameRandom.withSeed(SEED) {
+            val text = checkNotNull(javaClass.getResource("/save-0.4.6.2.json")).readText()
+            val world = GameWorld(worldMap, ports, player, Silent)
+            assertTrue(WorldSave.restore(assertNotNull(SaveManager.fromJson(text).world), world, player))
+            val raid = assertNotNull(world.raids.active)
+            assertTrue(raid.posts.isEmpty())
+            // There were four in a siege then, and some of these four are gone. A siege takes three now.
+            for (pirate in world.aiShips.filter { it.role == AiShipRole.PIRATE && !raid.holds(it) }) {
+                if (raid.pirates(world.aiShips).size >= 4) break
+                raid.draftIn(pirate, raid.centre)
+                raid.band += pirate
+            }
+            assertEquals(4, raid.pirates(world.aiShips).size)
+            raid.phase = RaidPhase.RAIDING
+            raid.secondsRemaining = 600f
+            world.fights.engaged.clear()
+            step(world, 2)
+            assertEquals(raid.pirates(world.aiShips).toSet(), raid.posts.keys.toSet())
+            assertEquals(4, raid.posts.size)
+
+            raid.phase = RaidPhase.STORMING
+            raid.posts.clear()
+            val back = roundTrip(world)
+            step(back, 3)
+            assertEquals(RaidPhase.STORMING, back.raids.active?.phase, siegeOf(back))
+            assertNotNull(back.raids.active?.fort, "stormed without a shot from the fort")
+        }
+    }
+
+    @Test
+    fun `a squadron called out by an older build goes in, and does not wait for ever to be told where to gather`() {
+        GameRandom.withSeed(SEED) {
+            val world = busyWorld()
+            world.raids.active!!.releaseAll()
+            world.raids.active = null
+            val town = port("Santo Domingo")
+            world.raids.besiege(town)
+            val raid = world.raids.active!!
+            raid.phase = RaidPhase.RAIDING
+            raid.markAnnounced()
+            raid.markResponseSent()
+            val lion = world.aiShips.first { it.role == AiShipRole.MILITARY && it.faction == town.port.faction }
+            raid.draftIn(lion, raid.centre)
+            raid.squadrons[town.port.faction] = mutableListOf(lion)
+            assertEquals(null, raid.muster, "as a save from before M17d has it")
+
+            val again = assertNotNull(roundTrip(world).raids.active)
+            assertTrue(again.reliefUnderWay && again.muster != null)
+            assertEquals(1, again.squadrons.getValue(town.port.faction).size)
+        }
+    }
+
     /** Three ships in a fight and one of them making off, a wreck with nobody's room for its cargo, a
      *  warship in port, somebody still to come, and a ship lately sunk. */
     private fun stageFight(world: GameWorld) {

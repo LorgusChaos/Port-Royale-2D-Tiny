@@ -27,6 +27,8 @@ private const val COURSE_RETRY_SECONDS = 0.5f
 private const val LOST_CARGOES_KEPT = 8
 /** How long a bargain counts towards what a port has lately turned over: it fades over this. */
 private const val TURNOVER_MEMORY_SECONDS = 30 * 60f
+/** One merchant captain in ten does not turn back from a cordon, and tries to slip through it. */
+private const val RUNS_THE_CORDON = 0.9f
 /** The water the besiegers of a town keep to; the berth a trader gives it, a turning circle and a bit
  *  wider; and how far off it makes the besiegers out, with room to put about. */
 private const val SIEGE_WATER = WorldScale.PORT_SAFE_RADIUS * 3f
@@ -241,6 +243,7 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             if (ship.role != AiShipRole.TRADE || ship.boundFor != shut.port.name || ship.fleeingFrom != null) continue
             if (shut.approachPoint.dst(ship.position) > SIEGE_SIGHTED) continue
             if (shut.worldPos.dst(ship.position) < WorldScale.PORT_SAFE_RADIUS) continue
+            if (world.temperOf(ship).boldness > RUNS_THE_CORDON) continue
             val elsewhere = otherOutlet(ship, shut) ?: continue
             if (!layCourse(ship, elsewhere, clearOf = shut)) continue
             ship.boundFor = elsewhere.port.name

@@ -21,9 +21,10 @@ enum class RaidKind { LANE, SIEGE }
  * separately from wherever they happened to be reads as three unrelated ships, and spends half its
  * lifetime in transit. They form up first, then travel together, and only then does anything
  * happen - which is also when the player is told, since being told earlier means sailing out to
- * look at empty water. [STORMING] is the end of a siege: the band is on its way into the harbour.
+ * look at empty water. [STORMING] is the end of a siege: the band draws up before the town and fires on
+ * its fort. When the walls are down it is [LOADING] what was in the stores.
  */
-enum class RaidPhase { GATHERING, SAILING, RAIDING, STORMING }
+enum class RaidPhase { GATHERING, SAILING, RAIDING, STORMING, LOADING }
 
 /** How a raid came out. What happened on the water decides it, never a roll made beforehand. */
 enum class RaidEnding {
@@ -101,6 +102,22 @@ class PirateRaid(
     var responseSent: Boolean = false
         private set
 
+    /** A siege: where each of the band lies off the town, and in the storm where from she fires on it. */
+    val posts = LinkedHashMap<AiShip, Vector2>()
+
+    /** Seconds until the besiegers look about them again. */
+    var lookCooldown: Float = 0f
+
+    /** Where the relieving squadron gathers, null before it is called; how much longer it waits there for the
+     *  last of them; and whether it has set out from there. */
+    var muster: Vector2? = null
+    var musterPatience: Float = 0f
+    var reliefUnderWay: Boolean = false
+
+    /** The town's walls while they are being fired on, and whether the squadron has had a hand in it. */
+    var fort: Fort? = null
+    var relieved: Boolean = false
+
     /** The town, or the two ends of the lane. */
     val places: List<String> get() = if (kind == RaidKind.SIEGE) listOf(portA) else listOf(portA, portB)
 
@@ -108,7 +125,7 @@ class PirateRaid(
 
     /** The town nothing sets out for while this lasts, if there is one. */
     val besieged: String?
-        get() = portA.takeIf { kind == RaidKind.SIEGE && (phase == RaidPhase.RAIDING || phase == RaidPhase.STORMING) }
+        get() = portA.takeIf { kind == RaidKind.SIEGE && phase >= RaidPhase.RAIDING }
 
     fun contains(position: Vector2): Boolean = position.dst(centre) <= radius
 
@@ -126,6 +143,7 @@ class PirateRaid(
 
     /** Sends one ship home early - a pirate that survived a fight, or anything that sank. */
     fun release(ship: AiShip) {
+        posts.remove(ship)
         displacedAnchors.remove(ship)?.let { original ->
             ship.anchor = original
             ship.path = emptyList()
@@ -140,6 +158,7 @@ class PirateRaid(
             ship.pathIndex = 0
         }
         displacedAnchors.clear()
+        posts.clear()
     }
 
     fun markResponseSent() {

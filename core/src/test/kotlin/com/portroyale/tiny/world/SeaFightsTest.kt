@@ -215,6 +215,7 @@ class SeaFightsTest {
             sail(200f) { lion in world.aiShips }
             assertEquals(lion.maxHull, lion.currentHull, "she put to sea again unmended")
 
+            raven.attackCooldown = 30f // as after any fight
             val rosa = trader(openSea).also { it.currentHull = 10 }
             world.brokeOff(ShipFighter(rosa, world), ShipFighter(raven, world))
             assertEquals(raven, rosa.fleeingFrom)

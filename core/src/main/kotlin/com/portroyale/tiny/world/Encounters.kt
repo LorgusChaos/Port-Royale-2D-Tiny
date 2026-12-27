@@ -151,10 +151,14 @@ object Encounters {
      * and the hunter's [temper]. An even match at even boldness is a coin toss; the curve is
      * smooth, so nothing is ever certain and nothing is ever barred.
      */
-    fun odds(hunter: AiShip, target: AiShip, temper: Temper = hunter.temper): Float {
-        val theirs = strength(target)
+    fun odds(hunter: AiShip, target: AiShip, temper: Temper = hunter.temper): Float =
+        odds(strength(hunter), strength(target), hunter.role, temper)
+
+    /** The same between two sides, of one ship or of several: [ours], under a captain of [role] and
+     *  [temper], against [theirs]. */
+    fun odds(ours: Float, theirs: Float, role: AiShipRole, temper: Temper): Float {
         if (theirs <= 0f) return 1f
-        val ratio = strength(hunter) / theirs * boldnessOf(hunter.role) * temper.appetite
+        val ratio = ours / theirs * boldnessOf(role) * temper.appetite
         val weighted = ratio.pow(ODDS_SHARPNESS)
         return weighted / (1f + weighted)
     }

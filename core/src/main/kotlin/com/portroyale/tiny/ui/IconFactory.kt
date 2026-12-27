@@ -44,8 +44,10 @@ object IconFactory {
     /** Soft, smoothly-filtered glow marking the port the player's ship is currently docked at -
      *  deliberately not run through [finish]'s pixel-art outline, since a glow should be soft. */
     val dockedGlow: Texture by lazy { buildGlowIcon() }
-    /** What is left on the water where a ship went down: planks and a barrel - see tools/art/wreckage.py. */
+    /** What is left on the water where a ship went down: planks and a barrel, when there is something among them to
+     *  be had, and planks alone when there is not, or not any more - see tools/art/wreckage.py. */
     val wreckage: Texture by lazy { buildArtIcon("sprites/sea/wreckage.png") }
+    val planks: Texture by lazy { buildArtIcon("sprites/sea/planks.png") }
     /** Stands for a whole fight too far off to be made out. */
     val battle: Texture by lazy { buildBattleIcon() }
     /** One white pixel, for bars and splinters of any colour. */
@@ -108,6 +110,7 @@ object IconFactory {
         dockedGlow.dispose()
         huntRing.dispose()
         wreckage.dispose()
+        planks.dispose()
         battle.dispose()
         blank.dispose()
         coin.dispose()

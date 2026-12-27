@@ -197,6 +197,16 @@ class AiShip(
     val berthMark: Vector2 = position.cpy()
     var berthedFor: Float = 0f
 
+    /** Whether she has lain still on purpose since the watchdog last looked: at a besieger's post, or hove to while
+     *  one of her band fights. */
+    var hasLainTo: Boolean = false
+
+    fun layTo() {
+        hasLainTo = true
+        berthMark.set(position)
+        berthedFor = 0f
+    }
+
     /** The pilot's notebook - see Pilot.Hull. Nothing outside Pilot writes these. */
     override var trackedWaypoint: Vector2? = null
     override var closestApproach: Float = Float.MAX_VALUE
@@ -254,6 +264,10 @@ class AiShip(
      *  falls on the same trader three at once and empties a corridor in seconds, which reads as a
      *  bug rather than as a raid. */
     var attackCooldown: Float = 0f
+
+    /** Seconds she still lies where she is, with yards and shrouds to see to: the player has slipped away from
+     *  her in a fight - see GameWorld.slipAwayFrom. */
+    var lyingFor: Float = 0f
 
     /** The pirate this ship has already re-routed around, so a lookout does not re-plan the same
      *  evasion every few seconds. Cleared once the sea is empty again. */

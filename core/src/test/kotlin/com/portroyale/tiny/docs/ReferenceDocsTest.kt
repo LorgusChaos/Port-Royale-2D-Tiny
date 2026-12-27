@@ -7,6 +7,7 @@ import com.portroyale.tiny.economy.WAREHOUSE_BASE_CAPACITY
 import com.portroyale.tiny.economy.WAREHOUSE_EXPANSION_CAPACITY
 import com.portroyale.tiny.economy.WAREHOUSE_MAX_LEVEL
 import com.portroyale.tiny.economy.WAREHOUSE_PURCHASE_PRICE
+import com.portroyale.tiny.economy.Warehouse
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.factions.MilitaryStance
 import com.portroyale.tiny.factions.REPUTATION_MAX
@@ -140,9 +141,9 @@ class ReferenceDocsTest {
 
     private fun warehouseBlock(): String =
         "Buying one in a port costs ${WAREHOUSE_PURCHASE_PRICE}g and holds " +
-            "$WAREHOUSE_BASE_CAPACITY units. Each of the $WAREHOUSE_MAX_LEVEL expansion levels " +
+            "$WAREHOUSE_BASE_CAPACITY units. Each of the ${WAREHOUSE_MAX_LEVEL - 1} expansions " +
             "adds $WAREHOUSE_EXPANSION_CAPACITY, so a fully expanded warehouse holds " +
-            "${WAREHOUSE_BASE_CAPACITY + WAREHOUSE_MAX_LEVEL * WAREHOUSE_EXPANSION_CAPACITY}."
+            "${Warehouse(level = WAREHOUSE_MAX_LEVEL).capacity}."
 
     private fun loanTable(): String = table(
         listOf("Borrow", "Repay", "Interest", "Term"),

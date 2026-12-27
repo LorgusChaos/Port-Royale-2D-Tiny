@@ -298,6 +298,25 @@ object Pilot {
             isClear(x - sideX, y - sideY, dx, dy, isWater)
     }
 
+    /** More than this off her bow, and she comes round before she goes on - see [edgeInto]. */
+    private const val POINTS_AT_IT = 30f
+
+    /**
+     * Brings [hull] to a [place] a length or so off, where she is to lie. With so little way on she comes round
+     * almost on the spot first, and then goes on at [pace] of her speed. A place inside her turning circle and
+     * off her bow is otherwise one she goes round and round for ever.
+     */
+    fun edgeInto(hull: Hull, place: Vector2, pace: Float, delta: Float, isWater: (Float, Float) -> Boolean) {
+        val dx = place.x - hull.position.x
+        val dy = place.y - hull.position.y
+        val bearing = MathUtils.atan2(dy, dx) * MathUtils.radDeg
+        if (kotlin.math.abs(Helm.shortestTurn(hull.headingDeg, bearing)) > POINTS_AT_IT) {
+            hull.headingDeg = Helm.turnToward(hull.headingDeg, bearing, hull.turnRate * delta)
+        } else {
+            steer(hull, dx, dy, delta * pace, isWater)
+        }
+    }
+
     /**
      * Brings [hull] round towards ([dirX], [dirY]) as fast as her helm allows and moves her as
      * far as that leaves her able to go. Reports whether she made any way at all.

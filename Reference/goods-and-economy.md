@@ -112,7 +112,7 @@ Pirates are deliberately not a faction: no home ports, no standing, always hosti
 ## Warehouses
 
 <!-- generated:warehouse -->
-Buying one in a port costs 1500g and holds 100 units. Each of the 3 expansion levels adds 50, so a fully expanded warehouse holds 250.
+Buying one in a port costs 1500g and holds 100 units. Each of the 2 expansions adds 50, so a fully expanded warehouse holds 200.
 <!-- /generated:warehouse -->
 
 One per port, bought separately in each. Holds goods and gold; gold in a warehouse is out of

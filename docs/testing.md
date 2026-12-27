@@ -70,5 +70,10 @@ the player lying off each harbour in turn, pirates that ran from them spent four
 against the beach, and none of the hours above had shown it. Put a player in it, once in a hull pirates
 hunt and once in one they run from, wherever the rule under test looks at `shipPosition`.
 
+**A scene for somebody to look at is a world too.** Ships cleared off the stage go to far harbours, not into a
+heap: fourteen of them at the pirates' lair once made the sea look crowded with warships for the first minutes.
+And at 20x the watchdog's "not getting anywhere" means nothing: in its hundred seconds a ship may have been
+somewhere and come back.
+
 Write the failing voyage first. If a movement test passes before the fix, the diagnosis is wrong —
 that happened here, and it stopped a plausible-but-wrong fix from shipping.

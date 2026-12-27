@@ -1,8 +1,10 @@
 """
-Makes assets/sprites/sea/wreckage.png: broken planks and a barrel, half under water.
+Makes assets/sprites/sea/wreckage.png, broken planks and a barrel, half under water: there is something among
+them worth stopping for. And assets/sprites/sea/planks.png, the planks alone: there is not, or not any more.
 
     python tools/art/wreckage.py
     python tools/art/art.py bleed assets/sprites/sea/wreckage.png
+    python tools/art/art.py bleed assets/sprites/sea/planks.png
 
 It is put together out of the barrel the game already has (assets/sprites/icons/cargo.png), and the
 planks are cut from its staves, so that the hand is the same as in everything around it. Change what
@@ -18,6 +20,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 ROOT = Path(__file__).resolve().parents[2]
 BARREL = Image.open(ROOT / "assets/sprites/icons/cargo.png").convert("RGBA")
 OUT = ROOT / "assets/sprites/sea/wreckage.png"
+BARE = ROOT / "assets/sprites/sea/planks.png"
 CANVAS = (960, 760)
 WIDTH = 256  # of the finished sprite: several times what it is ever drawn at
 
@@ -113,6 +116,17 @@ def foam(im, seed=2):
     return out
 
 
+def finish(base, out):
+    done = foam(base)
+    done = done.crop(done.getbbox())
+    done = done.resize((WIDTH, round(WIDTH * done.height / done.width)), Image.LANCZOS)
+    framed = Image.new("RGBA", (done.width + 4, done.height + 4))
+    framed.paste(done, (2, 2))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    framed.save(out)
+    print(f"{out.relative_to(ROOT)}  {framed.width}x{framed.height}")
+
+
 def main():
     base = Image.new("RGBA", CANVAS)
     put(base, plank(520, 92, seed=5, tone=.86, sunk=.3), 330, 300, 157)
@@ -120,14 +134,14 @@ def main():
     put(base, barrel(330, -66), 585, 300)
     put(base, plank(300, 84, seed=12, tone=1.04, sunk=.35), 250, 470, 38)
     put(base, plank(250, 74, seed=3, tone=.95, sunk=.4), 790, 470, 64)
-    done = foam(base)
-    done = done.crop(done.getbbox())
-    done = done.resize((WIDTH, round(WIDTH * done.height / done.width)), Image.LANCZOS)
-    framed = Image.new("RGBA", (done.width + 4, done.height + 4))
-    framed.paste(done, (2, 2))
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    framed.save(OUT)
-    print(f"{OUT.relative_to(ROOT)}  {framed.width}x{framed.height}")
+    finish(base, OUT)
+
+    # Nothing left worth taking: the same boards, adrift by themselves.
+    bare = Image.new("RGBA", CANVAS)
+    put(bare, plank(520, 92, seed=5, tone=.86, sunk=.34), 360, 290, 157)
+    put(bare, plank(560, 96, seed=8, tone=.98, sunk=.26), 520, 470, -14)
+    put(bare, plank(260, 80, seed=12, tone=1.04, sunk=.38), 250, 500, 34)
+    finish(bare, BARE)
 
 
 if __name__ == "__main__":

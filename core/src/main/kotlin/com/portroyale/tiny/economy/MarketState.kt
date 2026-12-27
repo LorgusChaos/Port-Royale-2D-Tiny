@@ -233,6 +233,10 @@ object MarketState {
     /** How much wood this town still wants to rebuild with, in units; 0 for a town that is whole. */
     fun woodWanted(port: String): Float = stores[port]?.woodWanted ?: 0f
 
+    /** How much of what the raiders did to [port] is still to be mended: 1 when they have just left, 0 for a
+     *  town that is whole. */
+    fun ruin(port: String): Float = stores[port]?.let { if (it.woodAsked > 0f) (it.woodWanted / it.woodAsked).coerceIn(0f, 1f) else 0f } ?: 0f
+
     /**
      * The raiders are in the town: the richest of its stores are carried off to the last crate,
      * and it wants wood to put itself together again. Answers what was taken, the richest first.
