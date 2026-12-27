@@ -3,10 +3,10 @@
 A small 2D hybrid of *Port Royale* and *Space Trader* - Caribbean trade, piracy, and naval
 combat, deliberately kept small in scope for a solo/hobby project.
 
-> **Status: v0.4.6.2 - early prototype.** Sailing, trading on markets that the towns, the
+> **Status: v0.4.6.3 - early prototype.** Sailing, trading on markets that the towns, the
 > merchantmen and you all move, what the sea gives back of sunk ships, ship upgrades, combat, historical factions with
-> reputation, a living map of AI ships that carry real cargo, hunt down a target they've spotted
-> and lay siege to rich towns, a small hired fleet of captains who fight/flee/evade for themselves,
+> reputation, a living map of AI ships with names and tempers that carry real cargo, hunt down a target
+> they've spotted, fight it out in plain sight and lay siege to rich towns, a small hired fleet of captains who fight/flee/evade for themselves,
 > warehouses/property, loans, autosave, audio, and a full main menu with full save/load (the whole
 > sea is saved, and a load carries on from the same moment) are all playable in a rough form, under
 > a hand-painted HUD and painted city windows; art and content breadth are still early.
@@ -15,7 +15,7 @@ combat, deliberately kept small in scope for a solo/hobby project.
 Inspired by *Port Royale* and *Space Trader* - not affiliated with or endorsed by either
 franchise's creators or publishers.
 
-## What's here in v0.4.6.2
+## What's here in v0.4.6.3
 
 - A hand-painted map of the Caribbean - jungle, mountain ridges, sandy shores and a turquoise
   shallow-water band along every coast - drawn over the real geography rather than an
@@ -450,18 +450,18 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
       the other side - its sub-screens are all functionally present, what is left of it is style -
       so both wait on M10c.
 
-- **M17** - a living world, ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day), in
+- **M17** - a living world, done ahead of M10c and M15 (decided 2026-12-24; M16b waits for a free day), in
   four parts:
 - [x] **M17a** - trade that leaves traces: towns make and use goods of their own, traders carry real
-      cargo and call at ports, the tavern has news *(this release)*
+      cargo and call at ports, the tavern has news *(v0.4.6.2)*
 - [x] **M17b** - raids with a cause and a consequence, on towns and on the open sea, and a world that
-      either runs as a whole or stands as a whole *(this release)*
-- [ ] **M17c** - ships with names and tempers, NPC fights that take time and can be watched and joined,
+      either runs as a whole or stands as a whole *(v0.4.6.2)*
+- [x] **M17c** - ships with names and tempers, NPC fights that take time and can be watched and joined,
       finds only where a ship really went down (no more random points), and a pause before a lost ship
-      is replaced
-- [ ] **M17d** - a siege one can see: a cordon across the harbour mouth, a squadron that makes straight
+      is replaced *(this release)*
+- [x] **M17d** - a siege one can see: a cordon across the harbour mouth, a squadron that makes straight
       for it, and a storm fought out against the guns of the fort. And enemies that take notice of each
-      other whenever they meet, instead of shoving past
+      other whenever they meet, instead of shoving past *(this release)*
 - [ ] **M19** - the player's road (noted 2026-12-25; cut in two: a few quick fixes for a newcomer and what the
       balance has to deliver right after M17, the rest before M18 once a whole game has been played): the
       vision describes four stages of a game and three ceilings of status, and the milestones hold only
@@ -484,10 +484,10 @@ rule: cheapest first for quick wins, riskiest next while the codebase is still s
 Decided in discussion and parked here so it does not live only in a conversation. Not a priority
 order.
 
-- **AI steering, refined.** Mostly done: hulls no longer lie against a harbour's shore (2026-12-23), nor
-  against a coast with the player about (2026-12-24), and fifty hours of the world leave none stuck.
-  Left for M17c: a ship chasing the player sails straight at them and gives up at the first headland.
-  The instrumentation stays - the session log reports how far a ship actually sailed against how far
+- **AI steering, refined.** Done as far as anybody has seen: hulls no longer lie against a harbour's shore
+  (2026-12-23), nor against a coast with the player about (2026-12-24), a chase goes round headlands, ships go
+  round each other (both 2026-12-27), and seventy hours of the world leave none stuck. Who takes notice of whom
+  is looked at again in M18. The instrumentation stays - the session log reports how far a ship actually sailed against how far
   it got, which separates a hull going in circles from one not being moved at all.
 - **Post-release:** Android/macOS builds (M8b), and alternative ammunition types.
 

@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.4.6.3] - 2026-12-27
+
+A living world, the other two parts of it (M17c and M17d): ships somebody could know by name, fights one can
+see, and a siege that looks like one.
+
+### Added
+- **Every ship has a name and a temper**, both hers until she sinks. How bold her captain is says whom she falls
+  on and when she breaks off, how persistent says how long she stays after a ship that runs. Her name and what
+  sort of ship she is show under the cursor.
+- **Fights between ships of the world take their time**: broadsides, smoke, a bar of what is left of each ship,
+  and from afar a pair of crossed cutlasses. They are heard, louder the nearer the player is, at any speed.
+- **Any ship may break off** and go to be mended: pirates to the lair, warships and merchantmen into harbour,
+  the player's captains into the nearest one.
+- **The player can take a pirate off a merchantman's hands**; her flag thinks the better of them for it.
+- **Wrecks.** What a sunk ship had aboard floats for five minutes, for whoever comes first. A barrel among the
+  planks says that there is something to be had; bare planks are only planks.
+- **Famous pirates.** One who has sunk three ships is worth three times as much, and the taverns say who she is,
+  what she is like and where she was last seen. They also tell who sank whom.
+- **Pirates lie across the way in.** A town is besieged by five of them, each at a post of her own: an arc off a
+  coast, a ring round a small island, two rows in a narrow bay. One goes out after whatever comes too near, and
+  straight back; when one is lost the others close the gap.
+- **The squadron comes together.** Two warships gather some way off and go in at the nearest pirate. Her
+  neighbours come to help and the rest hold the entrance. A beaten warship is mended in another port of her flag.
+- **The storm is fought out.** The pirates draw up before the town and fire on it, and its fort fires back, for
+  half a minute to a minute. A bar over the roofs shows what is left of the walls. The harbour is no refuge for
+  those who fight there: the player may take on any of the pirates, for the usual thanks.
+- **A plundered town burns and smokes** until it has rebuilt.
+- Warships put into harbour at either end of their rounds, and help a besieged town they are caught in.
+
+### Changed
+- **Enemies take notice of each other wherever they meet.** Those who come alongside fight, even on the way home
+  or resting from a chase; the battered, the laden and the outnumbered give an enemy a wide berth; nobody goes
+  alone for a whole band, and a band stands by one of its own.
+- **Ships go round each other** instead of shoving past, and one at anchor stays where she is.
+- **Slip away from a fight and you see it.** The player's ship makes off by herself for two or three hulls and goes
+  on with her course, while the enemy sees to her rigging.
+- Pirates and hostile warships come after the player and their captains round headlands and islands.
+- A cautious pirate of the player's own class comes up and asks, "Fight" or "Sail On". The window was there
+  before, and nobody had ever seen it.
+- A lost ship is replaced after some minutes, out of a harbour, the lair or from beyond the chart, and not at once.
+- Sinking a merchantman costs 12 in standing instead of 8, and pays 60 to 180 gold instead of 120 every time.
+- A sailor picked up at sea wants to go to the home port of the ship that was lost.
+- A save keeps all of it: names, fights, wrecks, the posts and the stage of a siege. Those of 0.4.6.2 open.
+
+### Fixed
+- Eight small islets were missing from the chart that ships sail by, four of them altogether, so that ships
+  crossed them. They are land now.
+
+### Removed
+- The thirty random places at sea with a bottle, a chest or a castaway. What there is to find lies where a ship
+  went down.
+
 ## [0.4.6.2] - 2026-12-24
 
 A living world, the first two parts of it (M17a and M17b): trade that leaves traces, and raids with a
