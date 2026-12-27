@@ -119,7 +119,8 @@ class GameWorldAiUpdateTest {
     }
 
     /** Ships at sea and traders in port: a ship in port is still in the world, just not on the water. */
-    private fun everyShip() = world.aiShips.size + world.merchantmen.inPort.size
+    /** At sea, in port, or on their way to take the place of one that is gone. */
+    private fun everyShip() = world.aiShips.size + world.merchantmen.inPort.size + world.newcomers.awaited.size
 
     private fun pirate(at: Vector2, tier: Int = 3, speed: Float = 12f, hull: Int = 400) = AiShip(
         role = AiShipRole.PIRATE, faction = null, spritePath = "p.png", tint = Color.WHITE,
@@ -152,8 +153,8 @@ class GameWorldAiUpdateTest {
                 world.runWatchdog(TICK, TICK)
                 for (ship in world.aiShips) {
                     val p = ship.position
-                    assertTrue(p.x.isFinite() && p.y.isFinite(), "${ship.displayName} at a non-finite position at ${t}s")
-                    assertTrue(worldMap.isWater(p.x, p.y), "${ship.displayName} aground at $p at ${t}s")
+                    assertTrue(p.x.isFinite() && p.y.isFinite(), "${ship.kind} at a non-finite position at ${t}s")
+                    assertTrue(worldMap.isWater(p.x, p.y), "${ship.kind} aground at $p at ${t}s")
                     val before = lastSeen[ship] ?: continue
                     sailed[ship] = sailed.getValue(ship) + before.dst(p)
                     before.set(p)
@@ -165,7 +166,7 @@ class GameWorldAiUpdateTest {
             // Distance sailed, not distance from the start: a trader that has been out and back is
             // where it began, and has done exactly what it should.
             for (ship in opening.filter { it in world.aiShips }) {
-                assertTrue(sailed.getValue(ship) > 500f, "${ship.displayName}#${ship.id} sailed only ${sailed.getValue(ship)} in three minutes")
+                assertTrue(sailed.getValue(ship) > 500f, "${ship.kind}#${ship.id} sailed only ${sailed.getValue(ship)} in three minutes")
             }
         }
     }
@@ -285,11 +286,9 @@ class GameWorldAiUpdateTest {
             assertFalse(prey in world.aiShips, "the merchantman got away")
             assertTrue(hunter in world.aiShips, "an unarmed merchantman sank the pirate")
             assertNull(hunter.quarry, "the chase is over once the prize is taken")
+            world.updateAiShips(TICK)
             assertTrue(hunter.attackCooldown > 0f, "straight from one fight into the next")
-            assertTrue(
-                world.merchantmen.inPort.any { it.ship !== prey && it.ship.faction == Faction.SPAIN },
-                "the lost merchantman is replaced"
-            )
+            assertEquals(Faction.SPAIN, world.newcomers.awaited.single().faction, "nobody is to take the lost merchantman's place")
         }
     }
 

@@ -77,7 +77,7 @@ class EncountersTest {
         val toClose = Encounters.SIGHT_RADIUS - Encounters.CONTACT_RADIUS
         val modestEdge = 3f // units per second in hand, out of hull speeds around 10 to 16
         assertTrue(
-            toClose / modestEdge <= Encounters.CHASE_MAX_SECONDS,
+            toClose / modestEdge <= Temper.EVEN.chaseSeconds,
             "closing $toClose units at $modestEdge/s takes longer than a chase is allowed to last"
         )
     }

@@ -1,5 +1,6 @@
 package com.portroyale.tiny.world
 
+import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.economy.Good
 
 /**
@@ -32,6 +33,15 @@ interface WorldEvents {
 
     /** A merchantman has landed its lot of [good] in [port], where it is cheaper for it. */
     fun cargoLanded(port: ResolvedPort, good: Good) {}
+
+    /** [from] has given [at] a broadside, and hit her or not. For the eye and the ear, like the next two. */
+    fun broadside(from: Fighter, at: Fighter, hit: Boolean) {}
+
+    /** A ship that looks like [spritePath] is going down where she was, bow at [headingDeg]. */
+    fun wentDown(spritePath: String, position: Vector2, headingDeg: Float) {}
+
+    /** [finder] has stopped for what was left of a ship: some [good], or only a sailor. */
+    fun salvaged(finder: AiShip, good: Good?) {}
 }
 
 /** The picture beside a toast. The world only names it; the textures belong to the game

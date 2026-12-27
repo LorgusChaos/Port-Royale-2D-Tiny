@@ -1,5 +1,6 @@
 package com.portroyale.tiny.world
 
+import com.portroyale.tiny.diagnostics.GameRandom
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.ships.ShipTypes
@@ -103,9 +104,36 @@ class AiShipFactoryTest {
 
     @Test
     fun `a ship's name tells the player what they are looking at`() {
-        assertEquals("Pirate Ship", AiShipFactory.pirate(somewhere()).displayName)
-        assertEquals("Spain Trader", AiShipFactory.trade(Faction.SPAIN, somewhere()).displayName)
-        assertEquals("Netherlands Warship", AiShipFactory.military(Faction.NETHERLANDS, somewhere()).displayName)
+        val raven = AiShipFactory.pirate(somewhere()).apply { name = "Raven" }
+        val sort = ShipTypes.ALL[raven.tier - 1].name.lowercase()
+        assertEquals("Raven, pirate $sort", raven.title)
+        assertEquals("the Raven, a pirate $sort", raven.introduced)
+        assertEquals("Spanish trader", AiShipFactory.trade(Faction.SPAIN, somewhere()).kind)
+        val lion = AiShipFactory.military(Faction.ENGLAND, somewhere()).apply { name = "Lion" }
+        assertEquals("the Lion, an English warship", lion.introduced)
+    }
+
+    @Test
+    fun `no two merchantmen are worth the same, and all of them something like it`() {
+        val worth = GameRandom.withSeed(3L) { (1..200).map { AiShipFactory.trade(Faction.SPAIN, somewhere()).goldReward } }
+        assertTrue(worth.all { it in 60..180 }, "worth ${worth.min()} to ${worth.max()}")
+        assertEquals(120.0, worth.average(), 8.0)
+    }
+
+    @Test
+    fun `a raid's takings or a name that is known treble what a pirate is worth, and both make it fivefold`() {
+        val pirate = AiShipFactory.pirate(somewhere())
+        val plain = pirate.goldReward
+        pirate.sunk = FAMOUS_AFTER - 1
+        assertEquals(plain, pirate.goldReward, "two ships are no fame yet")
+        pirate.sunk = FAMOUS_AFTER
+        assertEquals(plain * 3, pirate.goldReward)
+        pirate.laden = true
+        assertEquals(plain * 5, pirate.goldReward)
+        pirate.sunk = 0
+        assertEquals(plain * 3, pirate.goldReward)
+        val warship = AiShipFactory.military(Faction.SPAIN, somewhere()).apply { sunk = 20 }
+        assertFalse(warship.isFamous, "a warship does its duty")
     }
 
     @Test
@@ -115,12 +143,12 @@ class AiShipFactoryTest {
         } + (1..50).map { AiShipFactory.pirate(somewhere()) }
 
         for (ship in ships) {
-            assertTrue(ship.maxHull > 0, "${ship.displayName} has no hull")
-            assertTrue(ship.speed > 0f, "${ship.displayName} cannot move")
-            assertTrue(ship.minDamage > 0, "${ship.displayName} cannot fight")
-            assertTrue(ship.minDamage <= ship.maxDamage, "${ship.displayName} damage range is inverted")
-            assertTrue(ship.goldReward > 0, "${ship.displayName} is worth nothing to sink")
-            assertTrue(ship.tier in 1..5, "${ship.displayName} has no matching sprite tier")
+            assertTrue(ship.maxHull > 0, "${ship.kind} has no hull")
+            assertTrue(ship.speed > 0f, "${ship.kind} cannot move")
+            assertTrue(ship.minDamage > 0, "${ship.kind} cannot fight")
+            assertTrue(ship.minDamage <= ship.maxDamage, "${ship.kind} damage range is inverted")
+            assertTrue(ship.goldReward > 0, "${ship.kind} is worth nothing to sink")
+            assertTrue(ship.tier in 1..5, "${ship.kind} has no matching sprite tier")
         }
     }
 

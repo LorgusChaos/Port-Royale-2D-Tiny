@@ -11,14 +11,17 @@
   a logic bug in whichever test happened to run second. A fleet counts as touching prices: every
   trader buys a cargo as it sets out (`spawnAiShips`) and sells it wherever it makes port.
 - **Every roll goes through `GameRandom`, so wrap the test in `GameRandom.withSeed(n) { … }`.**
-  Combat (`CombatState`, `FleetCombatResolver`), the AI, raids and sea events all draw from it, and
+  Combat (`CombatState`, `SeaFights`), the AI, raids and wrecks all draw from it, and
   `RandomnessSourceTest` fails the build if anything in `core/src/main` takes a chance elsewhere.
   A seed makes an outcome exact and repeatable, so assert on it directly instead of sampling. Still
   prefer rigging the opponent when the test is about a rule rather than a number - a 0-damage enemy
   can never win, a 100000-hull enemy can never lose, a captain starting below its caution threshold
   can never fire - because a seed pins one outcome while a rig pins them all. The older
-  sample-sized tests in `CombatStateTest` and `FleetCombatResolverTest` predate this; move them
-  onto a seed when you next touch them.
+  sample-sized tests in `CombatStateTest` predate this; move them onto a seed when you next touch them.
+- **A fight between ships of the world is not over in one call.** Tick `updateAiShips` until it is, and
+  remember that whoever is badly hurt breaks off and may get away: prey that has to sink in a test
+  wants a hull one broadside sinks. Nor is a sunk ship replaced at once - count
+  `world.newcomers.awaited` with the ships at sea and in port.
 - **`Captain.rollCandidate()` randomizes `tradeSense`**, which moves every price that captain
   pays or receives. Build captains by hand (`Captain(name, tradeSense = 0f, caution = …)`) in any
   test that asserts on gold or cargo.

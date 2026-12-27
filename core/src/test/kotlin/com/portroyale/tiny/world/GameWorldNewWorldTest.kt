@@ -52,7 +52,6 @@ class GameWorldNewWorldTest {
     /** What the game's `newWorld()` builds. */
     private fun newWorld(player: Player) = GameWorld(worldMap, ports, player, Silent).also { world ->
         world.spawnAiShips()
-        world.seaEventSlots.forEach { world.spawnSeaEvent(it) }
     }
 
     @Test
@@ -87,7 +86,9 @@ class GameWorldNewWorldTest {
             assertEquals(EXPECTED_FLEET, next.aiShips.size, "the new world's fleet is not a full one")
             assertTrue(next.aiShips.none { it in old.aiShips }, "a ship from the last game sails in the new one")
             assertTrue(next.aiShips.none { it.quarry != null || it.isPursuing }, "a ship starts the new game mid-chase")
-            assertTrue(next.seaEventSlots.all { it.point != null }, "the new world's sea is not stocked")
+            assertTrue(next.wreckage.afloat.isEmpty() && next.fights.engaged.isEmpty() && next.newcomers.awaited.isEmpty(), "something of the last game is left in the new one")
+            assertEquals(EXPECTED_FLEET, next.aiShips.map { it.name }.toSet().size, "two ships of a name, or one without")
+            assertTrue(next.aiShips.none { it.name.isEmpty() })
         }
     }
 }

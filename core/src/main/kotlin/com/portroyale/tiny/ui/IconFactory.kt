@@ -44,6 +44,12 @@ object IconFactory {
     /** Soft, smoothly-filtered glow marking the port the player's ship is currently docked at -
      *  deliberately not run through [finish]'s pixel-art outline, since a glow should be soft. */
     val dockedGlow: Texture by lazy { buildGlowIcon() }
+    /** What is left on the water where a ship went down: planks and a barrel - see tools/art/wreckage.py. */
+    val wreckage: Texture by lazy { buildArtIcon("sprites/sea/wreckage.png") }
+    /** Stands for a whole fight too far off to be made out. */
+    val battle: Texture by lazy { buildBattleIcon() }
+    /** One white pixel, for bars and splinters of any colour. */
+    val blank: Texture by lazy { buildBlank() }
     /** The ring round the ship the player is after - hollow, so that the ship in it is seen as she is. */
     val huntRing: Texture by lazy { buildRingIcon() }
     /** Reward icons for the sea-event toast (see EventToastUI) - gold/goods chests reuse
@@ -101,6 +107,9 @@ object IconFactory {
         shortageFrameBold.dispose()
         dockedGlow.dispose()
         huntRing.dispose()
+        wreckage.dispose()
+        battle.dispose()
+        blank.dispose()
         coin.dispose()
         cargo.dispose()
         bottle.dispose()
@@ -244,6 +253,30 @@ object IconFactory {
         pm.dispose()
         texture.setFilter(Texture.TextureFilter.MipMapLinearLinear, Texture.TextureFilter.Linear)
         return texture
+    }
+
+    private fun buildBlank(): Texture {
+        val pm = Pixmap(1, 1, Pixmap.Format.RGBA8888)
+        pm.setColor(Color.WHITE)
+        pm.fill()
+        val texture = Texture(pm)
+        pm.dispose()
+        return texture
+    }
+
+    /** Two cutlasses crossed. */
+    private fun buildBattleIcon(): Texture {
+        val pm = blank()
+        for (flip in listOf(false, true)) {
+            fun x(at: Int) = if (flip) SIZE - 1 - at else at
+            pm.setColor(Color.valueOf("E9E4D8"))
+            for (i in 0..38) pm.fillCircle(x(12 + i), 50 - i + (i * i) / 190, if (i > 34) 1 else 3)
+            pm.setColor(Color.valueOf("D9A24A"))
+            for (i in -7..7) pm.fillCircle(x(17 + i), 45 + i, 2)
+            pm.setColor(Color.valueOf("6E4A2E"))
+            for (i in 0..8) pm.fillCircle(x(12 - i), 50 + i, 2)
+        }
+        return finish(pm)
     }
 
     private fun buildBottleIcon(): Texture {

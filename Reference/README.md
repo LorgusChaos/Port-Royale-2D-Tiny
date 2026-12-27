@@ -18,6 +18,8 @@ Three neighbours, and the difference matters:
   computed, standing with the four powers, warehouses, loans, captains.
 - **[raids.md](raids.md)** — when the pirates come and where, how a siege or a raid at sea ends, and
   what becomes of a plundered town.
+- **[fights.md](fights.md)** — ships' names and tempers, how a fight at sea goes, what is left of a sunk
+  ship, and when a pirate is famous.
 
 ## How this stays true
 

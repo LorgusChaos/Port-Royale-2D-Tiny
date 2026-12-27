@@ -191,6 +191,7 @@ class MerchantmenTest {
         val lost = trade.lostCargoes.single()
         assertEquals(Good.TOBACCO to "Santo Domingo", lost.good to lost.port)
         assertEquals(before, MarketState.combinedMultiplier("Santo Domingo", Good.TOBACCO))
+        world.newcomers.update(10 * 60f)
         val next = trade.inPort.single()
         assertEquals("Havana", next.port.port.name)
         assertTrue(next.ship !== ship && next.ship.faction == ship.faction && next.ship.hold == null)
@@ -213,7 +214,7 @@ class MerchantmenTest {
                 MarketState.update(TICK)
                 step()
                 atSea += world.aiShips.count { it.role == AiShipRole.TRADE }
-                assertEquals(EVERYONE, world.aiShips.size + trade.inPort.size, "ships unaccounted for")
+                assertEquals(EVERYONE, world.aiShips.size + trade.inPort.size + world.newcomers.awaited.size, "ships unaccounted for")
             }
             val quiet = ports.map { it.port.name } - events.entered.toSet()
             assertTrue(quiet.isEmpty(), "nobody called at $quiet in an hour")

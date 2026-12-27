@@ -4,11 +4,11 @@ import com.badlogic.gdx.graphics.Color
 
 /** The four colonial powers actually present in the Caribbean this game's ports are drawn from -
  *  pirates are deliberately not a Faction (no home ports, no reputation, always hostile). */
-enum class Faction(val displayName: String, val tint: Color) {
-    SPAIN("Spain", Color.valueOf("D4B84A")),
-    ENGLAND("England", Color.valueOf("C23B3B")),
-    FRANCE("France", Color.valueOf("A8B8E0")),
-    NETHERLANDS("Netherlands", Color.valueOf("E08A32"))
+enum class Faction(val displayName: String, val adjective: String, val tint: Color) {
+    SPAIN("Spain", "Spanish", Color.valueOf("D4B84A")),
+    ENGLAND("England", "English", Color.valueOf("C23B3B")),
+    FRANCE("France", "French", Color.valueOf("A8B8E0")),
+    NETHERLANDS("Netherlands", "Dutch", Color.valueOf("E08A32"))
 }
 
 enum class ReputationTier(val label: String) {

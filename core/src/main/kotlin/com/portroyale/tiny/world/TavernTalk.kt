@@ -14,6 +14,8 @@ private const val NEWS_LASTS_SECONDS = 10 * 60f
 /** A cargo that never came is talked about for longer. */
 private const val LOSS_LASTS_SECONDS = 20 * 60f
 private const val NEWS_AT_ONCE = 3
+/** How many sinkings are remembered, and with them the names nobody gives a new ship yet. */
+private const val SINKINGS_KEPT = 8
 /** How much of that may be about pirates, so that there is always something of the markets too. */
 private const val PIRATE_NEWS_AT_ONCE = 2
 /** How far from half full, on a scale to 1, a store has to be to be worth a word - and to be the
@@ -29,11 +31,35 @@ private const val STORY_WEIGHT = 1.2f
 /** News from this far off is heard a quarter as readily as news from next door. */
 private const val EARSHOT = 500f
 
+/** A ship of the world has gone down off [near]. The names and what sort of ships they were are kept, and not
+ *  the ships: by the time it is told both may be gone. [victor] is "" where it was the player's doing, or a
+ *  captain's: no news to the player, but nobody gives a new ship that name for a while. */
+class Sinking(
+    val victor: String, val victorKind: String, val victim: String, val victimKind: String,
+    val near: String, val atGameMinutes: Float
+)
+
+/** The latest sinkings, oldest first. */
+class Sinkings(private val world: GameWorld) : Iterable<Sinking> {
+    val entries = mutableListOf<Sinking>()
+
+    override fun iterator(): Iterator<Sinking> = entries.iterator()
+
+    fun record(victim: AiShip, victor: AiShip?) {
+        val near = world.portNearest(victim.position) ?: return
+        entries += Sinking(
+            victor?.name ?: "", victor?.kind ?: "", victim.name, victim.kind, near.port.name, GameClock.totalGameMinutes
+        )
+        while (entries.size > SINKINGS_KEPT) entries.removeAt(0)
+    }
+}
+
 /**
  * What a tavern has to say of the rest of the sea: up to three things, and all of them true when
  * they were heard.
  *
- * What the pirates are about comes before anything else. Then whatever store is nearest to empty
+ * What the pirates are about comes before anything else: a raid, and one of them everybody has heard of, or
+ * who was the last to go down and by whose guns. Then whatever store is nearest to empty
  * anywhere at all: a town that has run right out of something is talked of from one end of the sea
  * to the other, and such a want lasts long enough to be worth the voyage. The rest are drawn: the
  * sorer the want or the greater the glut, and the nearer the port, the likelier.
@@ -74,6 +100,8 @@ class TavernTalk(private val world: GameWorld) {
     var told: List<News> = emptyList()
     /** When [told] was heard, in game minutes; null before the first question. */
     var toldAt: Float? = null
+    /** Who has sunk whom of late. */
+    val sinkings = Sinkings(world)
     /** When the player last called at each port, in game minutes. */
     val lastCalls = mutableMapOf<String, Float>()
 
@@ -83,7 +111,7 @@ class TavernTalk(private val world: GameWorld) {
 
     /** All there is to be heard in [here], in words. */
     fun tell(here: String): List<String> {
-        val pirates = ofPirates(here).take(PIRATE_NEWS_AT_ONCE)
+        val pirates = (ofPirates(here).take(1) + ofNames() + ofPirates(here).drop(1)).take(PIRATE_NEWS_AT_ONCE)
         return pirates + ask(here).take(NEWS_AT_ONCE - pirates.size).map { it.words() }
     }
 
@@ -112,6 +140,29 @@ class TavernTalk(private val world: GameWorld) {
             RaidEnding.PLUNDERED, RaidEnding.EMPTY_HANDED, RaidEnding.CALLED_OFF -> Unit
         }
     }
+
+    /**
+     * Names. A pirate who is known for it comes first: what she has done, what she is like, and where she is
+     * just now, which is worth a good deal to whoever means to go after her. Failing that, the last ship
+     * to go down.
+     */
+    private fun ofNames(): List<String> {
+        val famous = world.aiShips.filter { it.isFamous }.maxByOrNull { it.sunk }
+        if (famous != null) {
+            val where = world.portNearest(famous.position)?.let { " She was last seen off ${it.port.name}." } ?: ""
+            val like = famous.temper.reputation()?.let { " $it" } ?: ""
+            return listOf(
+                "They talk of ${famous.introduced}: ${numberOf(famous.sunk)} ships sunk, and " +
+                    "${famous.goldReward}g to whoever sinks her.$like$where"
+            )
+        }
+        val last = sinkings.lastOrNull { it.victor.isNotEmpty() && GameClock.totalGameMinutes - it.atGameMinutes < GameClock.realSecondsToGameMinutes(LOSS_LASTS_SECONDS) }
+            ?: return emptyList()
+        return listOf("The ${last.victor}, ${withArticle(last.victorKind)}, has sunk the ${last.victim}, ${withArticle(last.victimKind)}, off ${last.near}.")
+    }
+
+    private fun numberOf(count: Int): String =
+        listOf("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten").getOrElse(count) { "$count" }
 
     /** What there is to say of a town to somebody standing in it; null on an ordinary day. */
     fun ofTown(port: String): String? {

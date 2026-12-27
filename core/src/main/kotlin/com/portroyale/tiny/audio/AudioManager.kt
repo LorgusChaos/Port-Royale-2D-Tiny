@@ -52,7 +52,8 @@ object AudioManager {
             volume = effective(MUSIC_VOLUME)
         }.also { combatTrackOrNull = it }
 
-    fun playCannonFire() { cannonFire.play(effective(0.6f)) }
+    /** [share] of the loudness of the player's own guns: other people's are further off - see [Gunfire]. */
+    fun playCannonFire(share: Float = 1f) { cannonFire.play(effective(0.6f * share)) }
     fun playHit() { hit.play(effective(0.7f)) }
     fun playClick() { click.play(effective(0.5f)) }
     fun playCoins() { coins.play(effective(0.6f)) }

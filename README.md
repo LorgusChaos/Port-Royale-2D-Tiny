@@ -4,7 +4,7 @@ A small 2D hybrid of *Port Royale* and *Space Trader* - Caribbean trade, piracy,
 combat, deliberately kept small in scope for a solo/hobby project.
 
 > **Status: v0.4.6.2 - early prototype.** Sailing, trading on markets that the towns, the
-> merchantmen and you all move, random sea events, ship upgrades, combat, historical factions with
+> merchantmen and you all move, what the sea gives back of sunk ships, ship upgrades, combat, historical factions with
 > reputation, a living map of AI ships that carry real cargo, hunt down a target they've spotted
 > and lay siege to rich towns, a small hired fleet of captains who fight/flee/evade for themselves,
 > warehouses/property, loans, autosave, audio, and a full main menu with full save/load (the whole
@@ -75,8 +75,9 @@ franchise's creators or publishers.
   catching up means an attack with no warning, while a ship you simply crossed paths with instead
   offers a real choice ("Fight" or "Sail On"). A captain who sees trouble coming tries to dodge
   it first - running for whichever port is closer than the danger itself, or steering around it
-  the same way ships already steer around land - and if caught anyway, fights for real (the same
-  combat math as your own fights, just resolved instantly): win, flee, or lose the ship for good.
+  the same way ships already steer around land - and if caught anyway, fights for real, by the same
+  combat math as your own fights: beats the enemy off, breaks off and runs for the nearest harbour
+  to be mended, or loses the ship for good.
 - You cannot be everyone's friend. Selling in a port raises your standing with the faction that
   owns it and lowers it with the other three, three times more gently - so every sale quietly
   takes a side, and an evenly spread trader earns nobody's friendship. The arithmetic means at
@@ -100,6 +101,20 @@ franchise's creators or publishers.
   and rolling against the odds that gives. Pirates prey on merchantmen and take on patrols they
   fancy their chances against; navies hunt pirates wherever they find them; merchantmen run for
   harbour. None of it depends on an event being active.
+- **Every ship has a name and a captain with a temper of their own**, both hers until she sinks: how
+  bold she is says whom she falls on and how much she stands before breaking off, how persistent
+  she is says how long she stays after a ship that runs - from half a minute to two, and round
+  whatever headland you put between. Put the cursor on a ship and you see who she is.
+- **Other people's fights take their time.** Ships go round each other broadside after broadside,
+  with smoke, shot and a bar of what is left of each, until one has had enough and limps home to be
+  mended, or goes down. You hear it, louder the nearer you are, and you can sail up and take a
+  pirate off a merchantman's hands: her flag will not forget it.
+- **What a sunk ship leaves** is there to be fished out by whoever comes first: part of a
+  merchantman's cargo, something a pirate had taken, now and then a sailor who pays to be taken home.
+  After five minutes the sea has it. The lost ship herself is replaced only some minutes later, out
+  of a harbour, the lair, or from beyond the edge of the chart.
+- **A pirate who has sunk three ships is famous**: the taverns tell her name, what she is like and
+  where she was last seen, and sinking her pays three times as much.
 - **Pirates sail cruises**: out to a stretch of busy water, work it for a few minutes, then home to
   the lair. Only a pirate actually on station starts on shipping, which is what spreads them across
   the map instead of leaving them brawling outside their own front door.
@@ -112,9 +127,9 @@ franchise's creators or publishers.
   losses. A siege ends with the pirates driven off, beaten back by the town's guns, or gone with its
   three richest stores - and then the town rebuilds, and pays the top of its price for wood until it
   has enough. Ships that go down leave a mark on the water until the raid ends.
-- **Damage lasts.** A hull carries its wear from one fight into the next and only heals in home
-  waters, so a squadron that has been fighting all afternoon is one pirates start fancying their
-  chances against - and a warship can genuinely be sunk.
+- **Damage lasts.** A hull carries its wear from one fight into the next. Warships put into harbour at
+  either end of their rounds and stay until they are whole again, and pirates ride at the lair until
+  they are. A ship with a hole in her attacks nobody, and is worth going after.
 - **Ships answer their helm.** A course change takes time set by the class's manoeuvrability, and a
   ship loses way while coming round: a Cutter puts about in four seconds, a Galleon in nine.
 - Pirates roll a random tier (1-5, hull size/speed and reward scaled to match) and flee rather than
@@ -125,13 +140,9 @@ franchise's creators or publishers.
   encounter ever triggers near one. Ships visibly dock - they disappear into a port on arrival (a
   slow purple glow marks where) and reappear only once you set off again. The world is already in
   motion when a game starts: ships begin partway through voyages, not all casting off at once.
-- Random sea events: 30 invisible, one-time locations scattered across the water (respawning
-  elsewhere after a delay once triggered) for classic encounters - a flavor-text bottle, a gold
-  or goods chest, or a castaway who pays for a lift to a random port. Shown in a dismissible,
-  centered notification; sailing and AI ships pause while one is open.
 - Turn-based combat with animated ship sprites: cannonballs fly between ships, hits flash, shots
   can miss, maneuverability affects flee odds and evasion. Victory shows a dismissible reward
-  notification (same style as sea events). Defeat is total and deliberately survivable: the
+  notification. Defeat is total and deliberately survivable: the
   victors take the ship, the cargo and every coin aboard and sail away, leaving the player adrift
   in the **ship's boat** - no hold, no guns, the slowest thing afloat, and never attacked by
   anyone, because sinking a man already in his boat is a dead end rather than danger. Make
@@ -140,7 +151,7 @@ franchise's creators or publishers.
 - An in-game clock, shown as a calendar date in the HUD alongside your gold balance, running 10x
   faster than real time by default - denominates loan terms and fleet voyage times. A HUD control
   (clock icon) cycles a 1x-20x speed multiplier over the whole simulated world (ship movement,
-  the clock, market drift, hull fouling, sea events) independent of the UI itself, for skipping
+  the clock, market drift, hull fouling) independent of the UI itself, for skipping
   past the boring stretches of a voyage.
 - **The world runs as a whole or stands as a whole.** It goes on while you lie in port, at 1x, and
   under every window of the HUD. It stands in menus, on pause, in a fight and while there is a
@@ -151,7 +162,7 @@ franchise's creators or publishers.
 - A main menu: **New Game** (name your captain), **Load**, **Save**, **Settings** (audio,
   fullscreen toggle, resolution), and **Exit**. `Esc` pauses and reopens the same menu mid-game,
   resuming exactly where play left off. A save holds the whole game - the player's state and the
-  sea around them: every AI ship at its task, a raid on its clock, the sea events, the player's
+  sea around them: every AI ship at its task, a fight between two broadsides, a raid on its clock, the player's
   course - so a load carries on from the same moment. Saves are written whole or not at all, with
   the previous version kept as a backup, and saving is closed during a fight. Saves and settings
   persist as JSON files under the user's home directory; the game also autosaves every 10 minutes,
@@ -268,7 +279,7 @@ Release.
 
 ```
 core/    platform-independent game logic (Kotlin)
-  world/     map projection, water/land + pathfinding, port data, roaming AI ships, sea events
+  world/     map projection, water/land + pathfinding, port data, roaming AI ships, their fights and wrecks
   factions/  colonial powers and reputation
   economy/   goods, player wallet/cargo, dynamic per-port market state
   audio/     music/SFX playback

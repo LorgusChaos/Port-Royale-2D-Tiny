@@ -231,7 +231,7 @@ class CombatUI(private val onCombatEnd: (CombatOutcome) -> Unit) {
 
     private fun refresh() {
         val c = combat ?: return
-        titleLabel.setText(c.enemyName)
+        titleLabel.setText(c.enemyTitle)
         playerHullLabel.setText("Your Ship: ${c.playerHull} / ${c.playerMaxHull}")
         enemyHullLabel.setText("${c.enemyName}: ${c.enemyHull} / ${c.enemyMaxHull}")
         logLabel.setText(c.log)

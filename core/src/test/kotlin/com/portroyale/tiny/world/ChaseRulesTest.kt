@@ -20,7 +20,7 @@ class ChaseRulesTest {
         // A cruise is measured in minutes; if a single chase could outlast one, a pirate would
         // spend its entire working life following one merchantman.
         assertTrue(
-            Encounters.CHASE_MAX_SECONDS < 4 * 60f,
+            Temper(0f, 1f).chaseSeconds < 4 * 60f,
             "a chase may not outlast the shortest cruise"
         )
     }
@@ -29,7 +29,10 @@ class ChaseRulesTest {
     fun `a hunter that stops gaining quits long before the hard limit`() {
         // The honest ending: the range has stopped shrinking, so the ship ahead is faster and
         // persistence will not change that. It should fire well before the clock does.
-        assertTrue(Encounters.CHASE_STALL_SECONDS < Encounters.CHASE_MAX_SECONDS)
+        for (persistence in listOf(0f, 0.5f, 1f)) {
+            val temper = Temper(0.5f, persistence)
+            assertTrue(Encounters.CHASE_STALL_SECONDS * temper.patience < temper.chaseSeconds)
+        }
     }
 
     @Test
@@ -44,7 +47,7 @@ class ChaseRulesTest {
     fun `a break-off outlasts the pause between target checks`() {
         // Otherwise giving up means nothing: the hunter drops one target and seizes the next a
         // couple of seconds later, which is exactly what it used to do.
-        assertTrue(Encounters.CHASE_BREAK_OFF_SECONDS > Encounters.CHASE_MAX_SECONDS)
+        assertTrue(Encounters.CHASE_BREAK_OFF_SECONDS > Temper.EVEN.chaseSeconds)
     }
 
     @Test

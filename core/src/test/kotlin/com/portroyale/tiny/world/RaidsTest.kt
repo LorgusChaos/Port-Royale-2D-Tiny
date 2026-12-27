@@ -158,7 +158,7 @@ class RaidsTest {
             assertEquals(if (raid.kind == RaidKind.SIEGE) 4 else 3, raid.band.size, "the wrong number of pirates called up")
             for (pirate in raid.band) {
                 assertEquals(AiShipRole.PIRATE, pirate.role)
-                assertTrue(pirate.anchor.near(raid.rallyPoint), "${pirate.displayName} not sent to the rally point")
+                assertTrue(pirate.anchor.near(raid.rallyPoint), "${pirate.kind} not sent to the rally point")
             }
             assertTrue(events.toasts.isEmpty(), "a raid still assembling has not happened yet")
         }
@@ -271,7 +271,7 @@ class RaidsTest {
             straggler.position.set(raid.rallyPoint)
             raids.update(TICK)
             assertEquals(RaidPhase.SAILING, raid.phase)
-            for (pirate in raid.band) assertTrue(pirate.anchor.near(raid.centre), "${pirate.displayName} not bound for the lane")
+            for (pirate in raid.band) assertTrue(pirate.anchor.near(raid.centre), "${pirate.kind} not bound for the lane")
         }
     }
 
@@ -310,8 +310,8 @@ class RaidsTest {
             for (point in wake) assertTrue(worldMap.isWater(point.x, point.y), "wake on land at $point")
             var ahead = wake.lastIndex
             for (follower in followers) {
-                assertEquals(wake, follower.path, "${follower.displayName} is not following the wake")
-                assertTrue(follower.pathIndex < ahead, "${follower.displayName} is not astern of the ship ahead")
+                assertEquals(wake, follower.path, "${follower.kind} is not following the wake")
+                assertTrue(follower.pathIndex < ahead, "${follower.kind} is not astern of the ship ahead")
                 ahead = follower.pathIndex
             }
         }
@@ -483,7 +483,7 @@ class RaidsTest {
                 for (warship in squadron) {
                     assertEquals(AiShipRole.MILITARY, warship.role)
                     assertEquals(flag, warship.faction)
-                    assertTrue(warship.anchor.near(raid.centre), "${warship.displayName} not sent to the trouble")
+                    assertTrue(warship.anchor.near(raid.centre), "${warship.kind} not sent to the trouble")
                 }
             }
         }
@@ -643,9 +643,81 @@ class RaidsTest {
         }
     }
 
+    /** A warship of the town's flag, in its harbour. */
+    private fun moored(town: String): AiShip {
+        val harbour = port(town)
+        val ship = world.commission(AiShipFactory.military(harbour.port.faction, harbour.approachPoint.cpy()))
+        ship.anchor = harbour.approachPoint.cpy()
+        world.merchantmen.inPort += ShipInPort(ship, harbour, 0f)
+        return ship
+    }
+
+    @Test
+    fun `a warship caught in the harbour by a siege does not come out until it is over`() {
+        GameRandom.withSeed(SEED) {
+            val raid = onStation(siege("Portobelo"))
+            val warship = moored("Portobelo")
+            repeat(200) {
+                world.routeBudget = 6
+                world.merchantmen.update(TICK)
+            }
+            assertFalse(warship in world.aiShips, "she came out, one against four")
+            raid.releaseAll()
+            raids.active = null
+            repeat(200) {
+                world.routeBudget = 6
+                world.merchantmen.update(TICK)
+            }
+            assertTrue(warship in world.aiShips)
+        }
+    }
+
+    @Test
+    fun `those in other harbours are called out against a raid, but not one that is still being mended`() {
+        GameRandom.withSeed(SEED) {
+            world.aiShips.removeAll { it.role == AiShipRole.MILITARY }
+            val raid = onStation(siege("Portobelo"))
+            val here = moored("Portobelo")
+            val near = moored("Cartagena")
+            val hurt = moored("Cartagena").also { it.currentHull = it.maxHull / 4 }
+            world.merchantmen.inPort.forEach { it.secondsLeft = 500f }
+            raid.responseDelay = 0f
+            raids.update(TICK)
+            assertTrue(raid.holds(near), "nobody called her out")
+            assertEquals(0f, world.merchantmen.inPort.first { it.ship === near }.secondsLeft)
+            assertFalse(raid.holds(hurt) || raid.holds(here))
+            // And the raid is not over with her counted as lost before she has left the quay.
+            repeat((15f / TICK).toInt()) { // clear water off the harbour is waited for, but not for ever
+                world.routeBudget = 6
+                if (near !in world.aiShips) world.merchantmen.update(TICK)
+            }
+            assertTrue(near in world.aiShips)
+            assertEquals(1, raid.warships(world.aiShips).size)
+        }
+    }
+
+    @Test
+    fun `a squadron driven off to be mended is a beaten one, and the next is bigger`() {
+        GameRandom.withSeed(SEED) {
+            val raid = onStation(siege("Portobelo"))
+            raid.responseDelay = 0f
+            raids.update(TICK)
+            val squadron = raid.squadrons.getValue(Faction.SPAIN).toList()
+            assertTrue(squadron.isNotEmpty())
+            for (ship in squadron) raids.leave(ship)
+            assertTrue(squadron.all { it in world.aiShips })
+            for (pirate in raid.band.toList()) world.sinkShip(pirate, "a test")
+            raids.update(TICK)
+            assertNull(raids.active)
+            assertEquals(3, raids.navalEscalation[Faction.SPAIN])
+        }
+    }
+
     @Test
     fun `a big town holds more often than a small one, and one with new walls more often still`() {
-        fun falls(town: String, walled: Boolean = false, battered: Boolean = false): Int = GameRandom.withSeed(SEED) {
+        fun falls(town: String, walled: Boolean = false, battered: Boolean = false, warships: Int = 0): Int = GameRandom.withSeed(SEED) {
+            world.merchantmen.inPort.clear()
+            repeat(warships) { moored(town) }
             (1..200).count {
                 forgetTheRaid()
                 if (walled) raids.walls[town] = 3600f
@@ -664,6 +736,7 @@ class RaidsTest {
         assertTrue(large > 40, "Havana fell $large times in 200")
         assertTrue(falls("Nassau", walled = true) < small - 20, "new walls made no difference")
         assertTrue(falls("Nassau", battered = true) < small - 20, "a battered band did as well as a fresh one")
+        assertTrue(falls("Nassau", warships = 2) < small - 20, "two warships in the harbour looked on")
     }
 
     // --- how a raid at sea ends ---------------------------------------------------------------
@@ -809,8 +882,8 @@ class RaidsTest {
             world.sinkShip(victim, "a test")
 
             assertFalse(world.aiShips.any { it === victim }, "the wreck is still afloat")
-            assertEquals(fleetSize, world.aiShips.size, "the loss was not replaced")
-            assertEquals(AiShipRole.PIRATE, world.aiShips.last().role)
+            assertEquals(fleetSize - 1, world.aiShips.size, "the loss is made good the same moment")
+            assertEquals(AiShipRole.PIRATE, world.newcomers.awaited.single().role)
             val mark = raid.marks.single()
             assertTrue(mark.wasPirate)
             assertTrue(mark.position.near(raid.centre))
@@ -830,8 +903,8 @@ class RaidsTest {
 
             assertNull(raids.active)
             assertFalse(world.aiShips.any { it === victim })
-            assertEquals(fleetSize, world.aiShips.size + world.merchantmen.inPort.size)
-            val replacement = world.merchantmen.inPort.single().ship
+            assertEquals(fleetSize - 1, world.aiShips.size + world.merchantmen.inPort.size)
+            val replacement = world.newcomers.awaited.single()
             assertEquals(AiShipRole.TRADE, replacement.role)
             assertEquals(victim.faction, replacement.faction)
         }

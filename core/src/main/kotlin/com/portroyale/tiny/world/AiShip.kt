@@ -11,8 +11,15 @@ import com.portroyale.tiny.ships.ShipTypes
 
 enum class AiShipRole { TRADE, MILITARY, PIRATE }
 
-/** How many times her ordinary worth a pirate carries home from a raid that went well. */
-private const val LADEN_WORTH = 3
+/** "an English warship", "a pirate sloop". */
+internal fun withArticle(what: String): String = if (what.first().lowercaseChar() in "aeiou") "an $what" else "a $what"
+
+/** What a pirate is worth over and above the ordinary, in times her ordinary worth: with the takings of a
+ *  raid aboard, and with a name that is known. Either trebles it, and both together make it fivefold. */
+private const val LADEN_EXTRA = 2
+private const val FAMOUS_EXTRA = 2
+/** How many ships a pirate has to sink to be known by name from one end of the sea to the other. */
+const val FAMOUS_AFTER = 3
 
 /**
  * Where a pirate is in its cruise, which is what decides whether it starts fights.
@@ -67,8 +74,19 @@ class AiShip(
     /** Set on a pirate on its way home with the takings of a raid, until it is back at the lair. */
     var laden: Boolean = false
 
-    /** What sinking this ship pays, in gold: three times as much with a raid's takings aboard. */
-    val goldReward: Int get() = if (laden) worth * LADEN_WORTH else worth
+    /** What she is called, and what her captain is like: given when she is fitted out (see
+     *  [GameWorld.commission]) and hers until she sinks. Tests that build ships by hand need not care. */
+    var name: String = ""
+    var temper: Temper = Temper.EVEN
+
+    /** Ships she has sent to the bottom, and whether a pirate is known for it. */
+    var sunk: Int = 0
+    val isFamous: Boolean get() = role == AiShipRole.PIRATE && sunk >= FAMOUS_AFTER
+
+    /** What sinking this ship pays, in gold: a good deal more with a raid's takings aboard, or for a
+     *  pirate everybody has heard of. */
+    val goldReward: Int
+        get() = worth * (1 + (if (laden) LADEN_EXTRA else 0) + (if (isFamous) FAMOUS_EXTRA else 0))
 
     /**
      * Damage this hull is carrying. Fights used to be resolved from [maxHull] every time, so a
@@ -78,6 +96,10 @@ class AiShip(
      */
 
     var currentHull: Int = maxHull
+
+    /** Whether she has had enough: as badly hurt as she lets herself be hurt. Such a ship makes for
+     *  home, and starts no fight with anybody until she has been mended. */
+    val hasHadEnough: Boolean get() = currentHull <= maxHull * temper.breaksOffAt
 
     /** Fractional hull points carried between frames, so a slow repair rate is not rounded to
      *  nothing every tick. */
@@ -239,7 +261,7 @@ class AiShip(
     var threatCheckCooldown: Float = 0f
 
     /** World-seconds (see PortRoyaleGame.updateAiShips - already scaled by GameSpeed, same as
-     *  SeaEventSlot.respawnTimer) until this ship will attempt to engage its last failed target
+     *  every other timer at sea) until this ship will attempt to engage its last failed target
      *  again. Set on a failed catch (player fled combat, or a fleet captain evaded) - see
      *  PortRoyaleGame.giveUpCooldownFor - and gates both checkAiEncounters and
      *  updateFleetEncounters so a ship that just lost its prey doesn't re-roll every frame it's
@@ -254,19 +276,28 @@ class AiShip(
      *  down doesn't get a free warning the way one stumbled into by chance does. */
     var isPursuing: Boolean = false
     var pursuingCaptain: Captain? = null
+    /** How long she has been after them. It is her [temper] that says when that is long enough. */
+    var pursuitSeconds: Float = 0f
 
-    /** How long this ship has been trying to close on its target with land in the way. Pursuit
-     *  steers in a straight line and has no route around obstacles, so without this a pursuer
-     *  that ends up behind a headland - or outside the port its quarry escaped into - sits there
-     *  forever, unable to advance and never giving up. See PortRoyaleGame.updatePursuit. */
-    var pursuitBlockedFor: Float = 0f
-
-    val displayName: String
+    /** What sort of ship she is: "pirate brigantine", "Spanish trader". */
+    val kind: String
         get() = when (role) {
-            AiShipRole.PIRATE -> "Pirate Ship"
-            AiShipRole.TRADE -> "${faction?.displayName} Trader"
-            AiShipRole.MILITARY -> "${faction?.displayName} Warship"
+            AiShipRole.PIRATE -> "pirate ${ShipTypes.ALL.getOrNull(tier - 1)?.name?.lowercase() ?: "ship"}"
+            AiShipRole.TRADE -> "${faction?.adjective ?: "foreign"} trader"
+            AiShipRole.MILITARY -> "${faction?.adjective ?: "foreign"} warship"
         }
+
+    /** What stands beside her on the chart and at the head of a fight: "Raven, pirate brigantine". */
+    val title: String get() = if (name.isEmpty()) kind.replaceFirstChar { it.uppercase() } else "$name, $kind"
+
+    /** What she is called in the middle of a sentence: "the Raven". */
+    val called: String get() = if (name.isEmpty()) "the $kind" else "the $name"
+
+    /** The same for somebody who has not heard of her yet: "the Raven, a pirate brigantine". */
+    val introduced: String get() = if (name.isEmpty()) withArticle(kind) else "the $name, ${withArticle(kind)}"
+
+    /** For the log, where there may be two of a name in the course of a session. */
+    val logName: String get() = if (name.isEmpty()) "$kind#$id" else "$name#$id ($kind)"
 
     internal companion object {
         /** Monotonic, never reused within a session - see [id]. A load sets it past every saved
@@ -295,6 +326,9 @@ class AiShip(
 object AiShipFactory {
     private const val TRADE_TIER = 2
     private const val MILITARY_TIER = 4
+    /** No two merchantmen are worth the same to whoever takes them. */
+    private const val TRADE_WORTH_LEAST = 60
+    private const val TRADE_WORTH_MOST = 180
 
     private val TRADE_SPRITES = mapOf(
         Faction.SPAIN to "sprites/ships/ship2_cream_2.png",
@@ -324,7 +358,7 @@ object AiShipFactory {
         maxHull = 40,
         minDamage = 3,
         maxDamage = 8,
-        goldReward = 120,
+        goldReward = GameRandom.nextIntInclusive(TRADE_WORTH_LEAST, TRADE_WORTH_MOST),
         tier = TRADE_TIER,
         position = position,
         maneuverability = ShipTypes.ALL[TRADE_TIER - 1].baseManeuverability

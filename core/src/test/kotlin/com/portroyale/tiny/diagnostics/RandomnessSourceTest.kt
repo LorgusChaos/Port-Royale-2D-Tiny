@@ -21,7 +21,8 @@ class RandomnessSourceTest {
         Regex("""MathUtils\.random\s*\("""),
         Regex("""\.random\(\)"""),
         Regex("""\.shuffled\(\)"""),
-        Regex("""kotlin\.random""")
+        Regex("""kotlin\.random"""),
+        Regex("""java\.util\.Random""")
     )
 
     private fun isComment(line: String): Boolean {

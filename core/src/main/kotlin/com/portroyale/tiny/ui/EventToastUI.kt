@@ -16,7 +16,7 @@ private const val TOAST_WIDTH = 560f
 private const val ICON_SIZE = 72f
 
 /** A dismissible notification centered on screen - the game's only non-modal notification
- *  mechanism, used for sea-event results (see PortRoyaleGame.updateSeaEvents) since those
+ *  mechanism, used for finds at sea and the like (see WorldEvents.toast) since those
  *  shouldn't interrupt sailing with a full screen the way a port/combat does. Stays open until
  *  the player clicks a button - no auto-timeout, so a message can't be missed by looking away
  *  for a few seconds. Needs to share input with sailing (see PortRoyaleGame's

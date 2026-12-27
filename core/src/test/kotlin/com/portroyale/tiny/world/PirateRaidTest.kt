@@ -78,7 +78,7 @@ class PirateRaidTest {
         raid.releaseAll()
 
         ships.forEachIndexed { index, ship ->
-            assertEquals(homes[index], ship.anchor, "${ship.displayName} was left living in the corridor")
+            assertEquals(homes[index], ship.anchor, "${ship.kind} was left living in the corridor")
         }
         assertTrue(raid.pirates(ships).isEmpty())
         assertTrue(raid.warships(ships).isEmpty())

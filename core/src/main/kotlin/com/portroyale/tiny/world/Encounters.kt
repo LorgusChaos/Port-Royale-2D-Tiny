@@ -20,7 +20,8 @@ import kotlin.math.pow
 object Encounters {
 
     /**
-     * How close two hulls must be before shots are exchanged: **eight tenths of a ship length**.
+     * How near a ship has to come to the player's before it comes to blows: **eight tenths of a ship
+     * length**. The ships of the world open fire on each other from further off - see [GUN_RANGE].
      *
      * It used to be 52 units - nearly two hull lengths, and wider than the red mark left on the
      * water where a ship went down. Merchantmen died with a clear gap of open sea between them
@@ -73,8 +74,9 @@ object Encounters {
     const val AVOID_ODDS = 0.3f
 
     /**
-     * The longest a hunter will press a chase before writing it off, whatever the odds looked
-     * like when it started.
+     * The longest an ordinary hunter would press a chase before writing it off, whatever the odds
+     * looked like when it started. How long this one does is a matter of her [Temper]: from half a
+     * minute to two.
      *
      * There was no limit at all, and that single omission explains most of what the world got
      * wrong: a pirate that could not catch a faster merchantman followed it anyway, indefinitely,
@@ -82,10 +84,9 @@ object Encounters {
      * pirates never got more than a few hundred units from their lair - the chase consumed the
      * entire voyage.
      */
-    const val CHASE_MAX_SECONDS = 55f
-
     /**
-     * How long a hunter tolerates not gaining before accepting it cannot catch this one. This is
+     * How long a hunter tolerates not gaining before accepting it cannot catch this one, some a
+     * little less and some a little more ([Temper.patience]). This is
      * where "only the ships' speeds decide it" stops being a slogan: a hunter that is not closing
      * the range is a hunter with a slower hull, and it works that out for itself.
      */
@@ -147,13 +148,13 @@ object Encounters {
 
     /**
      * The chance [hunter] presses an attack on [target], from the two ships' real fighting power
-     * and the hunter's temperament. An even match at even boldness is a coin toss; the curve is
+     * and the hunter's [temper]. An even match at even boldness is a coin toss; the curve is
      * smooth, so nothing is ever certain and nothing is ever barred.
      */
-    fun odds(hunter: AiShip, target: AiShip): Float {
+    fun odds(hunter: AiShip, target: AiShip, temper: Temper = hunter.temper): Float {
         val theirs = strength(target)
         if (theirs <= 0f) return 1f
-        val ratio = strength(hunter) / theirs * boldnessOf(hunter.role)
+        val ratio = strength(hunter) / theirs * boldnessOf(hunter.role) * temper.appetite
         val weighted = ratio.pow(ODDS_SHARPNESS)
         return weighted / (1f + weighted)
     }

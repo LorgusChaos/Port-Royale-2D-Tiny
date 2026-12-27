@@ -240,6 +240,18 @@ class GameWorldFleetTest {
 
     // --- caught ------------------------------------------------------------------------------
 
+    /** Lets the captain be caught, and the fight run until there is an end to it. */
+    private fun fightItOut(captain: Captain) {
+        world.updateFleetEncounters()
+        assertTrue(world.fights.of(captain) != null, "caught, and nobody opened fire")
+        var seconds = 0f
+        while (world.fights.of(captain) != null && seconds < 120f) {
+            world.fights.update(0.25f)
+            seconds += 0.25f
+        }
+        assertTrue(seconds < 120f, "the fight has no end")
+    }
+
     @Test
     fun `a captain caught by a pirate with no guns sinks it, is paid for it, and a new pirate sails`() {
         GameRandom.withSeed(SEED) {
@@ -250,9 +262,9 @@ class GameWorldFleetTest {
             world.aiShips += pirate
             val gold = player.gold
 
-            world.updateFleetEncounters()
+            fightItOut(captain)
             assertFalse(pirate in world.aiShips, "the beaten pirate is still at sea")
-            assertEquals(1, world.aiShips.count { it.role == AiShipRole.PIRATE }, "no pirate took its place")
+            assertEquals(1, world.newcomers.awaited.count { it.role == AiShipRole.PIRATE }, "no pirate is to take its place")
             assertEquals(gold + pirate.goldReward, player.gold, "the prize was not paid into the purse")
             assertEquals(pirate.goldReward, captain.totalProfit, "the prize is not on the captain's record")
             assertTrue(captain in player.captains)
@@ -269,7 +281,7 @@ class GameWorldFleetTest {
             val position = world.fleetShipTransform(captain)!!.first
             world.aiShips += pirate(position, damage = 10_000, hull = 100_000)
 
-            world.updateFleetEncounters()
+            fightItOut(captain)
             assertFalse(captain in player.captains, "the captain survived a fight they could not win")
             assertTrue(player.ownedShips.none { it.id == shipId }, "the ship survived its captain")
             assertEquals(1, events.toasts.size, "the loss was not reported")
@@ -292,6 +304,7 @@ class GameWorldFleetTest {
 
             world.updateFleetEncounters()
 
+            assertNull(world.fights.of(pirate), "a captain opened fire on the player's opponent in the middle of the fight")
             assertTrue(pirate in world.aiShips, "a captain sank the player's opponent in the middle of the fight")
             assertEquals(0, captain.totalProfit, "a captain was paid for the player's prize")
         }
@@ -311,6 +324,7 @@ class GameWorldFleetTest {
 
             world.updateFleetEncounters()
 
+            assertNull(world.fights.of(pirate), "a captain opened fire on the ship while the player was choosing")
             assertTrue(pirate in world.aiShips, "a captain sank the ship while the player was choosing")
             assertEquals(0, captain.totalProfit)
         }

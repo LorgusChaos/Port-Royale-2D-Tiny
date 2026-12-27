@@ -15,8 +15,10 @@ import kotlin.test.assertTrue
  */
 class GameWorldImportsTest {
 
-    private val worldFiles = listOf("GameWorld.kt", "WorldEvents.kt", "ResolvedPort.kt")
-        .map { File("src/main/kotlin/com/portroyale/tiny/world/$it") }
+    private val worldFiles = listOf(
+        "GameWorld.kt", "WorldEvents.kt", "ResolvedPort.kt", "AiShip.kt", "Merchantmen.kt", "Raids.kt", "TavernTalk.kt",
+        "SeaFights.kt", "Wreckage.kt", "Newcomers.kt", "ShipNames.kt", "Temper.kt"
+    ).map { File("src/main/kotlin/com/portroyale/tiny/world/$it") }
 
     /** Each needs a live application, a GL context or a sound device - or is the game itself. */
     private val forbidden = listOf(

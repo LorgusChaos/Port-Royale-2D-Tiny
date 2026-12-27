@@ -80,6 +80,10 @@ private const val GUNS_SMALL = 1.1f
 private const val GUNS_MEDIUM = 1.8f
 private const val GUNS_LARGE = 2.6f
 private const val GUNS_OF_NEW_WALLS = 2f
+/** And what a warship that the siege has caught in the harbour adds to them, with a whole hull. */
+private const val GUNS_OF_A_WARSHIP = 1f
+/** How whole a warship has to be to be sent against a raid. */
+private const val FIT_FOR_SQUADRON = 0.6f
 /** How long new walls keep the pirates in mind of them: about two hours. */
 private const val WALLS_LAST_SECONDS = 2 * 60 * 60f
 
@@ -131,8 +135,8 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     /** The pirates' spirits - see [end]. */
     var daring = 1f
 
-    /** How many warships each power will commit to the next raid. Rises when a squadron is wiped
-     *  out, resets when one comes home. Per faction on purpose: they act independently. */
+    /** How many warships each power will commit to the next raid. Rises when a squadron is beaten to the
+     *  last ship, resets when one holds the field. Per faction on purpose: they act independently. */
     val navalEscalation = mutableMapOf<Faction, Int>()
 
     /** Towns that have rebuilt after a raid, and for how much longer their new walls count. */
@@ -210,7 +214,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
         // The stoutest hulls for a town and the fastest for a lane: three sloops lying off Havana
         // are no siege, and a galleon never yet caught a merchantman. Where each of them happens to
         // be does not matter, since they gather at the lair whatever the target.
-        val recruits = world.aiShips.filter { it.role == AiShipRole.PIRATE && !it.laden }
+        val recruits = world.aiShips.filter { it.role == AiShipRole.PIRATE && !it.laden && !it.hasHadEnough && world.fights.of(it) == null }
             .sortedByDescending { if (site.kind == RaidKind.SIEGE) it.currentHull.toFloat() else it.speed }
             .take(if (site.kind == RaidKind.SIEGE) SIEGE_BAND else LANE_BAND)
         if (recruits.isEmpty()) {
@@ -383,7 +387,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
             TownSize.SMALL -> GUNS_SMALL
             TownSize.MEDIUM -> GUNS_MEDIUM
             TownSize.LARGE -> GUNS_LARGE
-        } + if (raid.portA in walls) GUNS_OF_NEW_WALLS else 0f
+        } + (if (raid.portA in walls) GUNS_OF_NEW_WALLS else 0f) + gunsInHarbour(raid.portA)
         if (GameRandom.nextFloat() * (band + guns) >= band) {
             inside.forEach { it.currentHull = (it.currentHull / 2).coerceAtLeast(1) }
             return RaidEnding.BEATEN_BACK
@@ -392,6 +396,12 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
         walls.remove(raid.portA)
         return RaidEnding.PLUNDERED
     }
+
+    /** Warships that were in the town when the pirates came. They do not come out one against four, but they
+     *  do not look on either. */
+    private fun gunsInHarbour(town: String): Float = world.merchantmen.inPort
+        .filter { it.ship.role == AiShipRole.MILITARY && it.port.port.name == town }
+        .fold(0f) { sum, berth -> sum + GUNS_OF_A_WARSHIP * berth.ship.currentHull / berth.ship.maxHull }
 
     /**
      * The raid is over. The survivors go home rather than loitering where nobody is raiding any
@@ -457,7 +467,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     private fun rollQuiet(): Float =
         (-ln(1f - GameRandom.nextFloat()) * MEAN_QUIET_SECONDS).coerceIn(LEAST_QUIET_SECONDS, MOST_QUIET_SECONDS)
 
-    private fun sendHome(pirate: AiShip) {
+    internal fun sendHome(pirate: AiShip) {
         pirate.voyage = PirateVoyage.HOMEBOUND
         pirate.cruisingGround = null
         dropCourse(pirate)
@@ -519,7 +529,7 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
         return raid.centre
     }
 
-    /** A pirate that has broken off a fight has had enough, and leaves the raid it was in. */
+    /** A ship that has broken off a fight has had enough, and leaves the raid it was in, on whichever side. */
     fun leave(ship: AiShip) {
         val raid = active?.takeIf { it.holds(ship) } ?: return
         raid.release(ship)
@@ -611,14 +621,21 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
      */
     private fun sendSquadron(raid: PirateRaid, faction: Faction, parties: Int): Boolean {
         val strength = (navalEscalation.getOrDefault(faction, NAVAL_WAVE_BASE) + parties - 1) / parties
-        val squadron = world.aiShips
-            .filter { it.role == AiShipRole.MILITARY && it.faction == faction && !raid.holds(it) }
+        // Those in harbour are called out as well, except from the town itself: whoever is in there stays,
+        // and helps to defend it.
+        val harboured = world.merchantmen.inPort.filter { it.port.port.name != raid.besieged }
+        val squadron = (world.aiShips + harboured.map { it.ship })
+            .filter { it.role == AiShipRole.MILITARY && it.faction == faction && !raid.holds(it) && it.currentHull >= it.maxHull * FIT_FOR_SQUADRON }
             .sortedBy { it.position.dst(raid.centre) }
             .take(strength)
         if (squadron.isEmpty()) return false
         // Anchored on the trouble itself. They set out from wherever the nearest of them were, and
         // travel in company rather than trickling in one at a time.
-        squadron.forEach { raid.draftIn(it, raid.centre) }
+        for (ship in squadron) {
+            raid.draftIn(ship, raid.centre)
+            ship.boundFor = "" // her rounds can wait
+            harboured.firstOrNull { it.ship === ship }?.let { it.secondsLeft = 0f }
+        }
         raid.squadrons.getOrPut(faction) { mutableListOf() }.addAll(squadron)
         GameLog.log(
             GameLog.Category.AI,
@@ -630,9 +647,10 @@ class Raids(private val world: GameWorld, private val events: WorldEvents) {
     /** Records how a power's squadron fared, so the next one is sized accordingly. */
     private fun settleEscalation(raid: PirateRaid) {
         for ((faction, squadron) in raid.squadrons) {
-            val survivors = squadron.count { it in world.aiShips }
+            // Beaten is beaten, whether they went down or were driven off to be mended.
+            val survivors = squadron.count { raid.holds(it) }
             val current = navalEscalation.getOrDefault(faction, NAVAL_WAVE_BASE)
-            navalEscalation[faction] = if (survivors == 0 && squadron.isNotEmpty()) {
+            navalEscalation[faction] = if (survivors == 0) {
                 (current + 1).coerceAtMost(NAVAL_WAVE_MAX)
             } else {
                 NAVAL_WAVE_BASE

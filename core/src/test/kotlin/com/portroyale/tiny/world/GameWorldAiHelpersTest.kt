@@ -86,7 +86,7 @@ class GameWorldAiHelpersTest {
             assertEquals(harboursOf(flag).size, own.count { it.role == AiShipRole.TRADE }, "$flag traders, one to a port")
             assertEquals(MILITARY_SHIPS_PER_FACTION, own.count { it.role == AiShipRole.MILITARY }, "$flag warships")
             for (ship in own) {
-                assertTrue(harboursOf(flag).holds(ship.anchor), "${ship.displayName} anchored away from home")
+                assertTrue(harboursOf(flag).holds(ship.anchor), "${ship.kind} anchored away from home")
             }
         }
         assertEquals(PIRATE_SHIP_COUNT, world.aiShips.count { it.role == AiShipRole.PIRATE })
@@ -102,7 +102,7 @@ class GameWorldAiHelpersTest {
         GameRandom.withSeed(7L) { world.spawnAiShips() }
 
         for (ship in world.aiShips) {
-            assertTrue(worldMap.isWater(ship.position.x, ship.position.y), "${ship.displayName} on land at ${ship.position}")
+            assertTrue(worldMap.isWater(ship.position.x, ship.position.y), "${ship.kind} on land at ${ship.position}")
         }
         for (pirate in world.aiShips.filter { it.role == AiShipRole.PIRATE }) {
             assertNull(pirate.faction)
@@ -125,10 +125,10 @@ class GameWorldAiHelpersTest {
         GameRandom.withSeed(7L) { world.spawnAiShips() }
 
         for (ship in world.aiShips) {
-            assertTrue(ship.path.isNotEmpty(), "${ship.displayName} starts with no route")
+            assertTrue(ship.path.isNotEmpty(), "${ship.kind} starts with no route")
             assertTrue(
                 ship.position.epsilonEquals(ship.path[ship.pathIndex], 0.01f),
-                "${ship.displayName} is not on its own route"
+                "${ship.kind} is not on its own route"
             )
         }
         val flagShips = world.aiShips.filter { it.role != AiShipRole.PIRATE }
@@ -157,7 +157,7 @@ class GameWorldAiHelpersTest {
     }
 
     @Test
-    fun `a warship sails out to a harbour and then home to its anchor`() {
+    fun `a warship sails out to a harbour, puts in there, and then goes home to its anchor`() {
         world.routeBudget = 10
         val home = harboursOf(faction).first()
         val ship = AiShipFactory.military(faction, home.cpy()).also { it.anchor = home.cpy() }
@@ -169,7 +169,13 @@ class GameWorldAiHelpersTest {
         assertAllWater(ship.path)
 
         ship.position.set(out)
+        world.aiShips += ship
         GameRandom.withSeed(6L) { world.retargetAiShip(ship) }
+        world.merchantmen.berthArrivals()
+        assertFalse(ship in world.aiShips, "she lies off the harbour instead of going in")
+        assertTrue(world.merchantmen.inPort.single { it.ship === ship }.port.approachPoint.epsilonEquals(out, 0.01f))
+        GameRandom.withSeed(6L) { world.merchantmen.update(PortStay.MAX_SECONDS) }
+        assertTrue(ship in world.aiShips, "she does not come out again")
 
         assertTrue(assertNotNull(ship.destination).epsilonEquals(home, 0.01f), "homeward leg ends at the anchor")
         assertTrue(ship.outbound)
@@ -220,15 +226,19 @@ class GameWorldAiHelpersTest {
                 AiShipFactory.military(faction, far)
             }
 
-            GameRandom.withSeed(9L) { world.respawnReplacement(defeated) }
-
-            // A warship lies off its harbour at once; a trader fits out in it, and comes out like any other.
-            val replacement = if (role == AiShipRole.TRADE) {
-                assertTrue(world.aiShips.isEmpty(), "a new trader appeared out of nowhere at sea")
-                world.merchantmen.inPort.single().ship
-            } else {
-                world.aiShips.single()
+            world.merchantmen.inPort.clear()
+            GameRandom.withSeed(9L) {
+                world.newcomers.takePlaceOf(defeated)
+                world.newcomers.update(5 * 60f - 1f)
+                assertTrue(world.merchantmen.inPort.isEmpty(), "she is replaced before she can have been missed")
+                world.newcomers.update(5 * 60f + 1f)
             }
+
+            // Both fit out in harbour, and come out like any other.
+            assertTrue(world.aiShips.isEmpty(), "a new $role appeared out of nowhere at sea")
+            assertTrue(world.newcomers.awaited.isEmpty())
+            val replacement = world.merchantmen.inPort.single().ship
+            assertTrue(replacement.name.isNotEmpty(), "a new ship without a name")
             assertEquals(role, replacement.role)
             assertEquals(faction, replacement.faction)
             assertTrue(harboursOf(faction).holds(replacement.anchor), "$role replacement born away from home")
@@ -237,17 +247,32 @@ class GameWorldAiHelpersTest {
     }
 
     @Test
-    fun `a sunk pirate is replaced by a pirate already out on station`() {
-        val defeated = AiShipFactory.pirate(harboursOf(faction).first().cpy())
+    fun `a sunk pirate is replaced some minutes later, out of the lair or from beyond the chart`() {
+        val lair = PirateSea.lair
+        var fromTheLair = 0
+        var fromAfar = 0
+        for (seed in 1L..12L) GameRandom.withSeed(seed) {
+            world.aiShips.clear()
+            world.newcomers.takePlaceOf(AiShipFactory.pirate(harboursOf(faction).first().cpy()))
+            world.routeBudget = 6
+            world.newcomers.update(3 * 60f - 1f)
+            assertTrue(world.aiShips.isEmpty(), "she is replaced before she can have been missed")
+            world.newcomers.update(2 * 60f + 2f)
 
-        GameRandom.withSeed(9L) { world.respawnReplacement(defeated) }
-
-        val replacement = world.aiShips.single()
-        assertEquals(AiShipRole.PIRATE, replacement.role)
-        assertNull(replacement.faction)
-        assertEquals(PirateVoyage.CRUISING, replacement.voyage)
-        assertNotNull(replacement.cruisingGround)
-        assertTrue(worldMap.isWater(replacement.position.x, replacement.position.y))
+            val replacement = world.aiShips.single()
+            assertEquals(AiShipRole.PIRATE, replacement.role)
+            assertNull(replacement.faction)
+            assertEquals(PirateVoyage.TRANSIT, replacement.voyage)
+            assertNotNull(replacement.cruisingGround)
+            val at = replacement.position
+            assertTrue(worldMap.isWater(at.x, at.y))
+            when {
+                at.dst(lair) <= PirateSea.LAIR_RADIUS * 2f -> fromTheLair++
+                at.x > MapProjection.MAP_WIDTH - 30f || at.y > MapProjection.MAP_HEIGHT - 30f -> fromAfar++
+                else -> assertTrue(false, "a pirate out of nowhere, at $at")
+            }
+        }
+        assertTrue(fromTheLair > 0 && fromAfar > 0, "$fromTheLair out of the lair, $fromAfar from afar")
     }
 
     @Test

@@ -35,6 +35,9 @@ Any new or replaced picture goes through the `art` skill (`.claude/skills/art/SK
   the first by `python tools/art/land_mask.py` and never drawn by hand. Repaint any piece of the coast
   and run it again; `LandMaskTest` fails if the two have come apart. Harbours move with the coast a
   little, so run the whole of `:core:test` after it.
+- What floats where a ship went down, `assets/sprites/sea/wreckage.png`, is put together by
+  `python tools/art/wreckage.py` out of the painted barrel of the hold, then bled. A painted one can take
+  its place under the same name.
 - `AssetIntegrityTest` (part of `:core:test`) fails on missing paths, opaque backgrounds, unbled
   edges, a painted transparency checkerboard left in a sprite, and source files in `assets/`.
 - Shot mode, for looking at a screen without a person at the keyboard:

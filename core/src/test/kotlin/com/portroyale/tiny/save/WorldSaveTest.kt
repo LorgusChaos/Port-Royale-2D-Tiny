@@ -1,5 +1,6 @@
 package com.portroyale.tiny.save
 
+import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.utils.GdxNativesLoader
@@ -103,7 +104,6 @@ class WorldSaveTest {
         val world = GameWorld(worldMap, ports, player, Silent)
         world.shipPosition.set(port("Port Royal").approachPoint)
         world.spawnAiShips()
-        world.seaEventSlots.forEach { world.spawnSeaEvent(it) }
 
         val sloopId = player.activeShipId
         player.buyShip(ShipTypes.CUTTER, "Runner", "Havana")
@@ -163,7 +163,7 @@ class WorldSaveTest {
         "outbound" to ship.outbound, "attackCooldown" to ship.attackCooldown, "avoidedThreat" to ship.avoidedThreat?.id,
         "threatCheckCooldown" to ship.threatCheckCooldown, "giveUpCooldown" to ship.giveUpCooldown,
         "isPursuing" to ship.isPursuing, "pursuingCaptain" to ship.pursuingCaptain?.name,
-        "pursuitBlockedFor" to ship.pursuitBlockedFor, "hold" to ship.hold, "boundFor" to ship.boundFor,
+        "pursuitSeconds" to ship.pursuitSeconds, "name" to ship.name, "temper" to ship.temper, "sunk" to ship.sunk, "hold" to ship.hold, "boundFor" to ship.boundFor,
         "laden" to ship.laden, "berthMark" to ship.berthMark, "berthedFor" to ship.berthedFor,
         "flightBearing" to ship.flightBearing
     )
@@ -277,18 +277,86 @@ class WorldSaveTest {
         }
     }
 
+    /** Written by the build of 0.4.6.2 itself, in the middle of a siege: any other "old save" in these tests is
+     *  made of today's classes, and would not notice that a field has been dropped. */
     @Test
-    fun `sea events come back where they lay, with the same clocks`() {
+    fun `a save that 0-4-6-2 wrote opens, and its ships are given names and tempers for good`() {
+        val text = checkNotNull(javaClass.getResource("/save-0.4.6.2.json")).readText()
+        assertTrue("pursuitBlockedFor" in text && "seaEvents" in text && "\"name\": \"Raven\"" !in text)
+        GameRandom.withSeed(SEED) {
+            val data = SaveManager.fromJson(text)
+            val saved = assertNotNull(data.world)
+            val captainsBefore = data.captains.size
+            player.ownedShips.clear()
+            player.ownedShips.addAll(SaveManager.resolveOwnedShips(data))
+            player.captains.clear()
+            player.captains.addAll(SaveManager.resolveCaptains(data))
+            assertEquals(captainsBefore, player.captains.size)
+            val world = GameWorld(worldMap, ports, player, Silent)
+            assertTrue(WorldSave.restore(saved, world, player))
+
+            val everybody = world.aiShips + world.merchantmen.inPort.map { it.ship }
+            assertEquals(saved.ships.size + saved.inPort.size, everybody.size)
+            assertEquals(everybody.size, everybody.map { it.name }.toSet().size, "a name given twice, or not at all")
+            assertTrue(everybody.none { it.name.isEmpty() } && everybody.map { it.temper }.toSet().size > 30)
+            assertNotNull(world.raids.active)
+
+            val again = roundTrip(world)
+            assertEquals(world.aiShips.map { it.name to it.temper }, again.aiShips.map { it.name to it.temper })
+            step(again, 200)
+        }
+    }
+
+    @Test
+    fun `fights, wrecks and ships still to come load as they were, and go on the same`() {
         GameRandom.withSeed(SEED) {
             val world = busyWorld()
-
+            stageFight(world)
             val back = roundTrip(world)
+            assertEquals(aftermath(world), aftermath(back))
 
-            assertEquals(
-                world.seaEventSlots.map { Triple(it.point?.position, it.point?.type, it.respawnTimer) },
-                back.seaEventSlots.map { Triple(it.point?.position, it.point?.type, it.respawnTimer) }
-            )
+            fun goOn(of: GameWorld) = GameRandom.withSeed(77L) {
+                repeat(60) {
+                    of.routeBudget = 6
+                    of.updateAiShips(0.25f)
+                }
+                aftermath(of) + of.aiShips.map { it.name to it.currentHull }.toString()
+            }
+            com.portroyale.tiny.economy.MarketState.reset()
+            val here = goOn(world)
+            com.portroyale.tiny.economy.MarketState.reset()
+            assertEquals(here, goOn(back))
         }
+    }
+
+    /** Three ships in a fight and one of them making off, a wreck with nobody's room for its cargo, a
+     *  warship in port, somebody still to come, and a ship lately sunk. */
+    private fun stageFight(world: GameWorld) {
+        val at = Vector2(2345f, 1120f)
+        val (raven, vulture) = world.aiShips.filter { it.role == com.portroyale.tiny.world.AiShipRole.PIRATE }
+        val lion = world.aiShips.first { it.role == com.portroyale.tiny.world.AiShipRole.MILITARY }
+        raven.position.set(at)
+        lion.position.set(at.x + 36f, at.y)
+        vulture.position.set(at.x, at.y + 34f)
+        world.fights.open(lion, raven)
+        world.fights.open(vulture, lion)
+        world.fights.engaged.first { it.position === vulture.position }.leavingFor = 2.5f
+        world.fights.engaged.first { it.position === lion.position }.reload = -0.4f
+        world.wreckage.afloat += com.portroyale.tiny.world.Wreck(Vector2(2500f, 1100f), "the Belle Etoile", com.portroyale.tiny.economy.Good.SILVER, 2, "Havana", 7, 200f, true)
+        world.newcomers.awaited += com.portroyale.tiny.world.Newcomer(com.portroyale.tiny.world.AiShipRole.TRADE, com.portroyale.tiny.factions.Faction.SPAIN, port("Havana").approachPoint.cpy(), 2f)
+        val moored = world.aiShips.last { it.role == com.portroyale.tiny.world.AiShipRole.MILITARY && it !== lion }
+        world.aiShips.remove(moored)
+        world.merchantmen.inPort += com.portroyale.tiny.world.ShipInPort(moored, port("Havana"), 9f)
+        world.tavernTalk.sinkings.entries += com.portroyale.tiny.world.Sinking("Raven", "pirate sloop", "Belle Etoile", "French trader", "Havana", 3f)
+    }
+
+    private fun aftermath(world: GameWorld): String = buildString {
+        val engaged = world.fights.engaged
+        for (f in engaged) append("${f.called} at ${f.foe?.called} ${f.reload} ${f.side} ${f.leavingFor} ${f.hull} ${f.position}; ")
+        for (w in world.wreckage.afloat) append("${w.of} ${w.good} ${w.units} ${w.sailorFor} ${w.sunkBy} ${w.secondsLeft} ${w.refused} ${w.position}; ")
+        for (n in world.newcomers.awaited) append("${n.role} ${n.faction} ${n.home} ${n.secondsLeft}; ")
+        for (b in world.merchantmen.inPort) append("${b.ship.name} in ${b.port.port.name} ${b.secondsLeft} ${b.ship.currentHull}; ")
+        for (s in world.tavernTalk.sinkings) append("${s.victor} ${s.victorKind} ${s.victim} ${s.victimKind} ${s.near} ${s.atGameMinutes}; ")
     }
 
     @Test

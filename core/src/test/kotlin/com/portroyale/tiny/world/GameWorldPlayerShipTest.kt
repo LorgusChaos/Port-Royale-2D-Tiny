@@ -1,5 +1,6 @@
 package com.portroyale.tiny.world
 
+import com.portroyale.tiny.economy.Good
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.math.MathUtils
@@ -293,7 +294,7 @@ class GameWorldPlayerShipTest {
             world.shipPosition.set(openSea)
             world.sinkShip(hunted(openSea.cpy().add(100f, 0f)), "England Warship")
             assertNull(world.huntedShip)
-            assertEquals("The Spain Trader you were after is sunk: England Warship got to it first.", events.toasts.single().first)
+            assertEquals("The Spanish trader you were after is sunk: England Warship got to her first.", events.toasts.single().first)
 
             events.toasts.clear()
             val prey = hunted(port("Havana").approachPoint)
@@ -301,7 +302,7 @@ class GameWorldPlayerShipTest {
             world.routeBudget = 6
             world.updateAiShips(TICK)
             assertNull(world.huntedShip)
-            assertEquals("The Spain Trader you were after has got into Havana and is safe there.", events.toasts.single().first)
+            assertEquals("The Spanish trader you were after has got into Havana and is safe there.", events.toasts.single().first)
         }
     }
 
@@ -425,7 +426,7 @@ class GameWorldPlayerShipTest {
             val pirate = world.aiShips.first { it.role == AiShipRole.PIRATE && it.tier < 5 }
             pirate.position.set(waterAround(haven.approachPoint, 120f))
             // And something in the water that only a hull at sea could pick up.
-            world.seaEventSlots.first().point = SeaEventPoint(world.shipPosition.cpy(), SeaEventType.CHEST_GOLD)
+            world.wreckage.afloat += Wreck(world.shipPosition.cpy(), "the Raven", Good.SILVER, 2)
             val gold = player.gold
             val before = world.aiShips.associateWith { it.position.cpy() }
 
@@ -435,7 +436,8 @@ class GameWorldPlayerShipTest {
             }
 
             assertTrue(world.aiShips.count { it.position.dst(before[it] ?: it.position) > 1f } > 20, "the sea stood still")
-            assertEquals(gold, player.gold, "fished a chest out of the sea from the quay")
+            assertEquals(0, player.cargoUsed, "fished a cargo out of the sea from the quay")
+            assertEquals(gold, player.gold)
             assertTrue(!pirate.isPursuing)
             assertEquals(haven.approachPoint, world.shipPosition, "the ship has put to sea by itself")
             assertEquals(0f, player.condition.fouling, "the hull fouls while the player reads the prices")
@@ -443,7 +445,7 @@ class GameWorldPlayerShipTest {
             world.putToSea()
             world.routeBudget = 6
             world.update(TICK, TICK)
-            assertTrue(player.gold > gold, "at sea again, and the chest is still out of reach")
+            assertEquals(2, player.cargo[Good.SILVER], "at sea again, and what floats there is still out of reach")
         }
     }
 }

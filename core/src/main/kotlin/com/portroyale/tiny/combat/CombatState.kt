@@ -5,9 +5,9 @@ import com.portroyale.tiny.economy.Player
 
 enum class CombatOutcome { ONGOING, VICTORY, DEFEAT, FLED }
 
-// Not private: shared with combat.FleetCombatResolver, which resolves the exact same kind of
-// fight for a fleet captain's ship, just instantly and without a screen. Keeping one set of
-// numbers means the player's own combat and a captain's can never quietly drift apart.
+// Not private: shared with world.SeaFights, where the ships of the world and the player's captains
+// fight without a screen. Keeping one set of numbers means the player's own combat and everybody
+// else's can never quietly drift apart.
 const val BASE_FLEE_CHANCE = 0.35f
 const val FLEE_CHANCE_PER_MANEUVER = 0.004f
 const val MAX_FLEE_CHANCE = 0.85f
@@ -28,6 +28,7 @@ class CombatState(
     private val onEnemyHullChanged: (Int) -> Unit = {}
 ) {
     val enemyName = enemy.name
+    val enemyTitle = enemy.title
     val playerMaxHull = playerStats.maxHull
     val enemyMaxHull = enemy.maxHull
     val playerSpritePath = playerStats.spritePath
@@ -46,7 +47,7 @@ class CombatState(
             player.condition.currentHull = value
         }
     // The hull the enemy actually has, not a fresh one: a pirate a warship or a captain has
-    // already mauled comes to this fight mauled - the rule FleetCombatResolver already keeps -
+    // already mauled comes to this fight mauled - the rule SeaFights keeps for everybody else -
     // and what the player does to it is handed back out, so it leaves a fight the player ran
     // from still mauled (REVIEW.md, finding 2). At least 1: a ship at 0 has already sunk.
     var enemyHull = enemy.currentHull.coerceIn(1, enemyMaxHull)

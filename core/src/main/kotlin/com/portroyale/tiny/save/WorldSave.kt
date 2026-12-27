@@ -8,31 +8,39 @@ import com.portroyale.tiny.economy.Player
 import com.portroyale.tiny.factions.Faction
 import com.portroyale.tiny.world.AiShip
 import com.portroyale.tiny.world.AiShipRole
+import com.portroyale.tiny.world.CaptainFighter
+import com.portroyale.tiny.world.Fighter
 import com.portroyale.tiny.world.FleetPathEntry
 import com.portroyale.tiny.world.GameWorld
 import com.portroyale.tiny.world.LostCargo
 import com.portroyale.tiny.world.NavMode
+import com.portroyale.tiny.world.Newcomer
 import com.portroyale.tiny.world.PirateRaid
 import com.portroyale.tiny.world.PirateVoyage
 import com.portroyale.tiny.world.RaidEnding
 import com.portroyale.tiny.world.RaidKind
 import com.portroyale.tiny.world.RaidOutcome
 import com.portroyale.tiny.world.RaidPhase
-import com.portroyale.tiny.world.SeaEventPoint
-import com.portroyale.tiny.world.SeaEventType
+import com.portroyale.tiny.world.ShipFighter
 import com.portroyale.tiny.world.ShipInPort
 import com.portroyale.tiny.world.SinkMark
+import com.portroyale.tiny.world.Sinking
 import com.portroyale.tiny.world.TavernTalk
+import com.portroyale.tiny.world.Temper
+import com.portroyale.tiny.world.Wreck
 
 /*
  * The world in a save (Project design/decisions/full-save.md; REVIEW.md, finding 12 as revised by
- * the author): every AI ship with everything it was doing, the raid at its stage and on its clock,
- * the sea events where they lay, the player's course and hunt, the captains' detours. A load puts
- * the player back in the same sea, not a fresh one.
+ * the author): every AI ship with everything it was doing, the fights as they stood, the raid at its
+ * stage and on its clock, what floated on the water, the player's course and hunt, the captains'
+ * detours. A load puts the player back in the same sea, not a fresh one.
  *
  * Plain no-arg POJOs for libGDX's reflection-based Json, like the rest of the save. Points are
  * float arrays - [x, y], a path as x0, y0, x1, y1... - and an absent point is an empty array.
  * Ships refer to one another by id, captains by their place in the player's roster.
+ *
+ * A field nobody needs any more stays in its class, and is read and dropped: this Json throws on a
+ * name it does not know, and with it goes the whole of an old save.
  */
 
 /** Bumped when the shape below changes in a way older code cannot read; an unknown version
@@ -54,7 +62,12 @@ class WorldSaveData {
     var rebuilding: Array<String> = emptyArray()
     /** How the latest raid came out; [RaidOutcomeSaveEntry.ending] is "" when there has been none. */
     var latestRaid: RaidOutcomeSaveEntry = RaidOutcomeSaveEntry()
+    /** The random finds there were before M17c: read out of an old save, and dropped. */
     var seaEvents: MutableList<SeaEventSaveEntry> = mutableListOf()
+    var fighters: MutableList<FighterSaveEntry> = mutableListOf()
+    var wrecks: MutableList<WreckSaveEntry> = mutableListOf()
+    var newcomers: MutableList<NewcomerSaveEntry> = mutableListOf()
+    var sinkings: MutableList<SinkingSaveEntry> = mutableListOf()
     var huntedShipId: Int = -1
     var huntLostFor: Float = 0f
     var huntMark: Float = Float.MAX_VALUE
@@ -78,7 +91,45 @@ class WorldSaveData {
     var pendingEncounterId: Int = -1
 }
 
-/** A trader in port - not among [WorldSaveData.ships], as it is not at sea. */
+/** A ship in a fight, or just clear of one: one of the world's by [shipId], or a captain's by [captain].
+ *  [foe] is the place of her enemy in the same list. */
+class FighterSaveEntry {
+    var shipId: Int = -1
+    var captain: Int = -1
+    var foe: Int = -1
+    var reload: Float = 0f
+    var side: Int = 1
+    var leavingFor: Float = 0f
+}
+
+class WreckSaveEntry {
+    var point: FloatArray = FloatArray(0)
+    var of: String = ""
+    var good: String = ""
+    var units: Int = 0
+    var sailorFor: String = ""
+    var sunkBy: Int = 0
+    var secondsLeft: Float = 0f
+    var refused: Boolean = false
+}
+
+class NewcomerSaveEntry {
+    var role: String = ""
+    var faction: String = ""
+    var home: FloatArray = FloatArray(0)
+    var secondsLeft: Float = 0f
+}
+
+class SinkingSaveEntry {
+    var victor: String = ""
+    var victorKind: String = ""
+    var victim: String = ""
+    var victimKind: String = ""
+    var near: String = ""
+    var atGameMinutes: Float = 0f
+}
+
+/** A ship in port - not among [WorldSaveData.ships], as it is not at sea. */
 class ShipInPortSaveEntry {
     var ship: AiShipSaveEntry = AiShipSaveEntry()
     var port: String = ""
@@ -154,7 +205,14 @@ class AiShipSaveEntry {
     var giveUpCooldown: Float = 0f
     var isPursuing: Boolean = false
     var pursuingCaptain: Int = -1
+    var pursuitSeconds: Float = 0f
+    /** Counted before a pursuer could go round the land: read and dropped. */
     var pursuitBlockedFor: Float = 0f
+    /** "" and below zero in a save from before ships had names and tempers: she is given both. */
+    var name: String = ""
+    var boldness: Float = -1f
+    var persistence: Float = -1f
+    var sunk: Int = 0
     /** What a trader has aboard and the port it is for; "" for neither. */
     var hold: String = ""
     var boundFor: String = ""
@@ -233,11 +291,35 @@ object WorldSave {
                 atGameMinutes = past.atGameMinutes
             }
         }
-        data.seaEvents = world.seaEventSlots.map { slot ->
-            SeaEventSaveEntry().apply {
-                point = point(slot.point?.position)
-                type = slot.point?.type?.name ?: ""
-                respawnTimer = slot.respawnTimer
+        captureFights(world, player, data)
+        data.wrecks = world.wreckage.afloat.map { wreck ->
+            WreckSaveEntry().apply {
+                point = point(wreck.position)
+                of = wreck.of
+                good = wreck.good?.name ?: ""
+                units = wreck.units
+                sailorFor = wreck.sailorFor
+                sunkBy = wreck.sunkBy
+                secondsLeft = wreck.secondsLeft
+                refused = wreck.refused
+            }
+        }.toMutableList()
+        data.newcomers = world.newcomers.awaited.map { newcomer ->
+            NewcomerSaveEntry().apply {
+                role = newcomer.role.name
+                faction = newcomer.faction?.name ?: ""
+                home = point(newcomer.home)
+                secondsLeft = newcomer.secondsLeft
+            }
+        }.toMutableList()
+        data.sinkings = world.tavernTalk.sinkings.entries.map { sinking ->
+            SinkingSaveEntry().apply {
+                victor = sinking.victor
+                victorKind = sinking.victorKind
+                victim = sinking.victim
+                victimKind = sinking.victimKind
+                near = sinking.near
+                atGameMinutes = sinking.atGameMinutes
             }
         }.toMutableList()
         data.huntedShipId = world.huntedShip?.id ?: -1
@@ -290,15 +372,11 @@ object WorldSave {
         restoreTrade(data, world)
         world.pendingEncounter = byId[data.pendingEncounterId]
 
-        restoreRaids(data, world, byId)
-
-        world.seaEventSlots.forEachIndexed { index, slot ->
-            val saved = data.seaEvents.getOrNull(index)
-            val type = saved?.type?.let { name -> SeaEventType.entries.firstOrNull { it.name == name } }
-            val at = saved?.point?.let(::pointOf)
-            slot.point = if (type != null && at != null) SeaEventPoint(at, type) else null
-            slot.respawnTimer = saved?.respawnTimer ?: 0f
-        }
+        // A warship of a squadron may be lying in port, called out and not yet under way.
+        restoreRaids(data, world, byId + world.merchantmen.inPort.associate { it.ship.id to it.ship })
+        restoreWhatIsLeft(data, world)
+        // Names last, when all that are taken are known.
+        for (ship in world.aiShips + world.merchantmen.inPort.map { it.ship }) if (ship.name.isEmpty()) world.commission(ship)
 
         world.huntedShip = byId[data.huntedShipId]
         world.huntLostFor = data.huntLostFor
@@ -323,8 +401,72 @@ object WorldSave {
             val course = world.mendedFleetPath(captain, pathOf(entry.path), entry.dest)
             world.fleetPaths[captain] = FleetPathEntry(entry.origin, entry.dest, course, byId[entry.avoidedThreatId])
         }
+        // After the captains' courses: it is by them that a captain in a fight is found.
+        restoreFights(data, world, player, byId)
         return true
     }
+
+    // --- fights, and what is left of them -------------------------------------------------------
+
+    private fun captureFights(world: GameWorld, player: Player, data: WorldSaveData) {
+        val engaged = world.fights.engaged
+        data.fighters = engaged.map { fighter ->
+            FighterSaveEntry().apply {
+                when (fighter) {
+                    is ShipFighter -> shipId = fighter.ship.id
+                    is CaptainFighter -> captain = player.captains.indexOf(fighter.captain)
+                }
+                foe = engaged.indexOf(fighter.foe)
+                reload = fighter.reload
+                side = fighter.side
+                leavingFor = fighter.leavingFor
+            }
+        }.toMutableList()
+    }
+
+    /** The fights back as they stood. One whose ship or captain is gone is left out, and whoever was
+     *  fighting her looks about for another enemy, as at any other time. */
+    private fun restoreFights(data: WorldSaveData, world: GameWorld, player: Player, byId: Map<Int, AiShip>) {
+        val fighters: List<Fighter?> = data.fighters.map { entry ->
+            val captain = player.captains.getOrNull(entry.captain)
+            val vessel = captain?.let { player.ownedShips.find { ship -> ship.id == it.shipId } }
+            when {
+                captain != null && vessel != null -> CaptainFighter(captain, vessel, world)
+                else -> byId[entry.shipId]?.let { ShipFighter(it, world) }
+            }
+        }
+        world.fights.engaged.clear()
+        fighters.zip(data.fighters).forEach { (fighter, entry) ->
+            if (fighter == null) return@forEach
+            fighter.foe = fighters.getOrNull(entry.foe)
+            fighter.reload = entry.reload
+            fighter.side = if (entry.side < 0) -1 else 1
+            fighter.leavingFor = entry.leavingFor
+            world.fights.engaged += fighter
+        }
+    }
+
+    private fun restoreWhatIsLeft(data: WorldSaveData, world: GameWorld) {
+        world.wreckage.afloat.clear()
+        for (entry in data.wrecks) {
+            world.wreckage.afloat += Wreck(
+                pointOf(entry.point) ?: continue, entry.of, goodNamed(entry.good), entry.units, entry.sailorFor,
+                entry.sunkBy, entry.secondsLeft, entry.refused
+            )
+        }
+        world.newcomers.awaited.clear()
+        for (entry in data.newcomers) {
+            val role = AiShipRole.entries.firstOrNull { it.name == entry.role } ?: continue
+            world.newcomers.awaited += Newcomer(role, factionNamed(entry.faction), pointOf(entry.home) ?: continue, entry.secondsLeft)
+        }
+        world.tavernTalk.sinkings.entries.clear()
+        for (entry in data.sinkings) {
+            world.tavernTalk.sinkings.entries +=
+                Sinking(entry.victor, entry.victorKind, entry.victim, entry.victimKind, entry.near, entry.atGameMinutes)
+        }
+    }
+
+    private fun factionNamed(name: String): Faction? = Faction.entries.firstOrNull { it.name == name }
 
     // --- the world's trade --------------------------------------------------------------------
 
@@ -447,7 +589,11 @@ object WorldSave {
         giveUpCooldown = ship.giveUpCooldown
         isPursuing = ship.isPursuing
         pursuingCaptain = ship.pursuingCaptain?.let { player.captains.indexOf(it) } ?: -1
-        pursuitBlockedFor = ship.pursuitBlockedFor
+        pursuitSeconds = ship.pursuitSeconds
+        name = ship.name
+        boldness = ship.temper.boldness
+        persistence = ship.temper.persistence
+        sunk = ship.sunk
         hold = ship.hold?.name ?: ""
         boundFor = ship.boundFor
     }
@@ -459,7 +605,7 @@ object WorldSave {
         val at = pointOf(entry.position) ?: return dropped(entry, "no position")
         val ship = AiShip(
             role = role,
-            faction = Faction.entries.firstOrNull { it.name == entry.faction },
+            faction = factionNamed(entry.faction),
             spritePath = entry.spritePath,
             tint = Color(entry.tint),
             speed = entry.speed,
@@ -508,7 +654,10 @@ object WorldSave {
         ship.threatCheckCooldown = entry.threatCheckCooldown
         ship.giveUpCooldown = entry.giveUpCooldown
         ship.isPursuing = entry.isPursuing
-        ship.pursuitBlockedFor = entry.pursuitBlockedFor
+        ship.pursuitSeconds = entry.pursuitSeconds
+        ship.name = entry.name
+        if (entry.boldness >= 0f && entry.persistence >= 0f) ship.temper = Temper(entry.boldness, entry.persistence)
+        ship.sunk = entry.sunk
         ship.hold = goodNamed(entry.hold)
         ship.boundFor = entry.boundFor
         ship.laden = entry.laden

@@ -21,6 +21,7 @@ import com.badlogic.gdx.scenes.scene2d.Stage
 import com.badlogic.gdx.utils.viewport.FitViewport
 import com.badlogic.gdx.utils.viewport.Viewport
 import com.portroyale.tiny.audio.AudioManager
+import com.portroyale.tiny.audio.Gunfire
 import com.portroyale.tiny.combat.CombatOutcome
 import com.portroyale.tiny.combat.CombatState
 import com.portroyale.tiny.combat.ShipCombatant
@@ -46,6 +47,7 @@ import com.portroyale.tiny.save.SettingsManager
 import com.portroyale.tiny.ships.ShipTypes
 import com.portroyale.tiny.world.AiShip
 import com.portroyale.tiny.world.AiShipFactory
+import com.portroyale.tiny.world.Fighter
 import com.portroyale.tiny.world.Helm
 import com.portroyale.tiny.ui.CaptainStatusUI
 import com.portroyale.tiny.ui.CombatUI
@@ -65,6 +67,7 @@ import com.portroyale.tiny.ui.PortFrame
 import com.portroyale.tiny.ui.PortHubUI
 import com.portroyale.tiny.ui.PropertyUI
 import com.portroyale.tiny.ui.SaveGameUI
+import com.portroyale.tiny.ui.SeaFightSights
 import com.portroyale.tiny.ui.SettingsUI
 import com.portroyale.tiny.ui.ShipArt
 import com.portroyale.tiny.ui.ShipStatusUI
@@ -124,10 +127,12 @@ private const val DOCKED_GLOW_MIN_ALPHA = 0.5f
 private const val DOCKED_GLOW_MAX_ALPHA = 1f
 private const val DOCKED_GLOW_PULSE_SPEED = 2.4f // radians/sec - a full pulse cycle takes ~2.6s
 private const val PORT_CLICK_RADIUS = 45f
-// Deliberately much smaller than PORT_CLICK_RADIUS - a click has to land almost exactly on a
-// ship to start a chase, so plotting a normal course near a passing ship doesn't accidentally
-// hijack the click into hunt mode.
-private const val SHIP_HUNT_CLICK_RADIUS = 3f
+// Deliberately much smaller than PORT_CLICK_RADIUS - a click has to land on the ship itself to
+// start a chase, so plotting a normal course near a passing ship doesn't accidentally hijack the
+// click into hunt mode. Her name shows under the cursor exactly while a click would do it.
+private const val SHIP_UNDER_CURSOR_RADIUS = 6.5f
+private const val SHIP_UNDER_CURSOR_PX = 7f
+private const val SHIP_NAME_ABOVE = 18f
 // A fleet ship is the player's own property, a deliberate click target rather than something
 // that needs protecting from accidental hijack the way SHIP_HUNT_CLICK_RADIUS does - larger than
 // that on purpose.
@@ -216,6 +221,9 @@ class PortRoyaleGame(
     private lateinit var fogTexture: Texture
     private lateinit var radialTexture: Texture
     private lateinit var portLabelFont: BitmapFont
+    /** For the names of ships: light with a dark rim, where the port labels are black. Those stand on land,
+     *  and these over deep water - and a font made black cannot be tinted light afterwards. */
+    private lateinit var shipNameFont: BitmapFont
     private var portLabelBaseLineHeight = 0f
     private lateinit var mapTexture: Texture
     private lateinit var camera: OrthographicCamera
@@ -264,7 +272,20 @@ class PortRoyaleGame(
         )
         override fun shipLeftPort(ship: AiShip) = harbourSights.comesOut(ship)
         override fun cargoLanded(port: ResolvedPort, good: Good) = harbourSights.lands(port, good)
+        override fun broadside(from: Fighter, at: Fighter, hit: Boolean) = seaFightSights.broadside(from, at, hit)
+        override fun wentDown(spritePath: String, position: Vector2, headingDeg: Float) =
+            seaFightSights.wentDown(spritePath, position, headingDeg)
+        override fun salvaged(finder: AiShip, good: Good?) = seaFightSights.found(finder, good)
     }
+
+    /** What is to be seen and heard of the fights the player is not in. */
+    private val gunfire = Gunfire()
+    private val seaFightSights = SeaFightSights(onBroadside = { from ->
+        val volume = gunfire.volumeOf(from, from.position.dst(world.shipPosition))
+        if (volume > 0f) AudioManager.playCannonFire(volume)
+    })
+    /** The part of the sea on the screen. */
+    private val seaInView = Rectangle()
 
     /** What is to be seen of ships going into port and coming out - pictures only. */
     private val harbourSights = HarbourSights()
@@ -356,6 +377,7 @@ class PortRoyaleGame(
         portLabelFont = UiSkinFactory.generateFont(42)
         portLabelFont.color = Color.BLACK
         portLabelBaseLineHeight = portLabelFont.data.lineHeight
+        shipNameFont = UiSkinFactory.generateFont(42, Color.valueOf("F4EBD6"), borderRatio = 0.06f)
 
         val mapPixmap = Pixmap(Gdx.files.internal("maps/caribbean.jpg"))
         // Mipmapped and linearly filtered. libGDX defaults every texture to Nearest on both
@@ -637,7 +659,14 @@ class PortRoyaleGame(
             val atTheHelm = gameMode == GameMode.SAILING && !propertyOpen && !captainStatusOpen
             if (atTheHelm) handleInput(worldDelta)
             world.update(worldDelta, Gdx.graphics.deltaTime)
-            if (worldDelta > 0f) harbourSights.update(Gdx.graphics.deltaTime)
+            if (worldDelta > 0f) {
+                harbourSights.update(Gdx.graphics.deltaTime)
+                gunfire.update(Gdx.graphics.deltaTime)
+                val wide = camera.viewportWidth * camera.zoom
+                val high = camera.viewportHeight * camera.zoom
+                seaInView.set(camera.position.x - wide / 2f, camera.position.y - high / 2f, wide, high)
+                seaFightSights.update(world, Gdx.graphics.deltaTime, seaInView)
+            }
             if (atTheHelm && !updateDragPan()) updateCameraPan(Gdx.graphics.deltaTime)
             // The captain whose window this is may have been lost while it was open.
             if (captainStatusOpen && captainStatusUI.isAboutNobody) closeHudWindows()
@@ -662,17 +691,24 @@ class PortRoyaleGame(
         if (gameActive && !shipVisible) drawDockedGlow()
         drawPorts()
         if (gameActive) {
+            val perPixel = worldUnitsPerScreenPixel()
+            seaFightSights.drawOnTheWater(batch, world, perPixel)
             drawAiShips()
             drawFleetShips()
             harbourSights.drawGoingIn(batch)
             if (shipVisible) drawShip()
+            seaFightSights.drawOverShips(batch, perPixel)
+            seaFightSights.drawFighters(batch, world, perPixel)
             drawMarketIndicators()
             harbourSights.drawLanded(batch, portsInReach, worldUnitsPerScreenPixel())
         }
         drawPirateSeaLabel()
         drawRaidLabel()
         drawPortLabels()
-        if (gameActive) drawHoveredGoodTooltip()
+        if (gameActive) {
+            drawHoveredGoodTooltip()
+            drawNameUnderCursor()
+        }
         batch.end()
 
         // The autopilot route line is intentionally not drawn - path itself still drives
@@ -774,9 +810,9 @@ class PortRoyaleGame(
                 return
             }
 
-            val nearestShip = world.aiShips.minByOrNull { it.position.dst(touchPoint) }
-            if (nearestShip != null && nearestShip.position.dst(touchPoint) <= SHIP_HUNT_CLICK_RADIUS) {
-                world.huntShip(nearestShip)
+            val clicked = shipAt(touchPoint)
+            if (clicked != null) {
+                world.huntShip(clicked)
                 shipVisible = true
                 return
             }
@@ -1160,7 +1196,7 @@ class PortRoyaleGame(
     }
 
     /**
-     * A fresh world: its own AI ships, sea events, raid clock, watchdog, hunt, passenger and
+     * A fresh world: its own AI ships and their fights, raid clock, watchdog, hunt, passenger and
      * captains' drawn routes (review batch 2, decision 10; REVIEW.md, finding 12). Built once in
      * [create] and again for every new game and every load, so nothing from one game - a raid in
      * progress, a castaway aboard, a ship being hunted - sails on into the next.
@@ -1171,12 +1207,7 @@ class PortRoyaleGame(
      */
     private fun newWorld(populated: Boolean = true) {
         world = GameWorld(worldMap, resolvedPorts, player, worldEvents)
-        if (populated) populateWorld()
-    }
-
-    private fun populateWorld() {
-        world.spawnAiShips()
-        world.seaEventSlots.forEach { world.spawnSeaEvent(it) }
+        if (populated) world.spawnAiShips()
     }
 
     private fun beginPlaying() {
@@ -1184,6 +1215,9 @@ class PortRoyaleGame(
         // Nothing from the last game is still waiting to be read (REVIEW.md, finding 20).
         eventToastUI.clear()
         harbourSights.clear()
+        // Among them half an hour of other people's broadsides, if this is a new game.
+        seaFightSights.clear()
+        gunfire.clear()
         shipVisible = true
         propertyOpen = false
         captainStatusOpen = false
@@ -1302,7 +1336,7 @@ class PortRoyaleGame(
         // The same sea it was saved in; a save from before the world was saved (or of a world
         // version this build cannot read) gets a fresh one, and the player is told.
         val seaRestored = data.world?.let { WorldSave.restore(it, world, player) } ?: false
-        if (!seaRestored) populateWorld()
+        if (!seaRestored) world.spawnAiShips()
         beginPlaying()
         data.screen?.let(::returnTo)
         if (!seaRestored) {
@@ -1376,10 +1410,12 @@ class PortRoyaleGame(
     private fun buildDebugText(): String {
         val nearest = world.aiShips.minByOrNull { it.position.dst(world.shipPosition) }
         val nearestLine = if (nearest == null) "none" else buildString {
-            append(nearest.displayName)
+            append(nearest.title)
             append(" @").append(nearest.position.dst(world.shipPosition).toInt())
             append(if (nearest.isPursuing) " PURSUING" else " patrol")
-            if (nearest.pursuitBlockedFor > 0f) append(" blocked=%.1fs".format(nearest.pursuitBlockedFor))
+            if (nearest.isPursuing) append(" %.0fs of %.0f".format(nearest.pursuitSeconds, nearest.temper.chaseSeconds))
+            append(" bold=%.2f persistent=%.2f sunk=%d".format(nearest.temper.boldness, nearest.temper.persistence, nearest.sunk))
+            append(" hull=").append(nearest.currentHull).append('/').append(nearest.maxHull)
             if (nearest.giveUpCooldown > 0f) append(" cooldown=%.1fs".format(nearest.giveUpCooldown))
             append(" path=").append(nearest.pathIndex).append('/').append(nearest.path.size)
             // Without the anchor there is no way to tell home waters are working short of
@@ -1525,7 +1561,8 @@ class PortRoyaleGame(
         closeHudWindows()
         val plunder = if (ship.laden) " She rides low, with a raid's plunder aboard." else ""
         eventToastUI.showChoice(
-            "A ${ship.displayName} closes in!$plunder Will you fight, or try to sail on?",
+            "${ship.introduced.replaceFirstChar { it.uppercase() }}, comes up with you and lies there, guns run out.$plunder " +
+                "Will you fight, or sail on?",
             ToastIcon.Debt,
             "Fight",
             { world.startAiCombat(ship) },
@@ -1548,13 +1585,14 @@ class PortRoyaleGame(
             spritePath = player.ship.spritePath
         )
         val enemyStats = ShipCombatant(
-            name = ship.displayName,
+            name = ship.name.ifEmpty { ship.title },
             maxHull = ship.maxHull,
             minDamage = ship.minDamage,
             maxDamage = ship.maxDamage,
             spritePath = ship.spritePath,
             goldReward = ship.goldReward,
-            currentHull = ship.currentHull
+            currentHull = ship.currentHull,
+            title = ship.title
         )
         combatUI.open(CombatState(player, playerStats, enemyStats, onEnemyHullChanged = { ship.currentHull = it }))
         Gdx.input.inputProcessor = withToastInput(combatUI.stage)
@@ -1661,6 +1699,25 @@ class PortRoyaleGame(
         val upp = worldUnitsPerScreenPixel()
         val iconSize = MARKET_ICON_TARGET_PX * upp
         portLabelFont.draw(batch, good.displayName, hoveredGoodPos.x, hoveredGoodPos.y + iconSize + TOOLTIP_GAP_TARGET_PX * upp)
+    }
+
+    /** The ship of the world at [point] of the chart, as near as a hand can be expected to hit her. */
+    private fun shipAt(point: Vector2): AiShip? = world.aiShips.minByOrNull { it.position.dst(point) }
+        ?.takeIf { it.position.dst(point) <= maxOf(SHIP_UNDER_CURSOR_RADIUS, SHIP_UNDER_CURSOR_PX * worldUnitsPerScreenPixel()) }
+
+    /** Who that is under the cursor: a ship, or what is left of one. */
+    private fun drawNameUnderCursor() {
+        if (gameMode != GameMode.SAILING || appState != AppState.PLAYING || hoveredGood != null) return
+        val cursor = viewport.unproject(Vector2(Gdx.input.x.toFloat(), Gdx.input.y.toFloat()))
+        val ship = shipAt(cursor)
+        val wreck = if (ship != null) null else world.wreckage.afloat.firstOrNull {
+            it.position.dst(cursor) <= maxOf(SHIP_UNDER_CURSOR_RADIUS, SHIP_UNDER_CURSOR_PX * worldUnitsPerScreenPixel())
+        }
+        val text = ship?.title ?: wreck?.let { "What is left of ${it.of}" } ?: return
+        val at = ship?.position ?: wreck?.position ?: return
+        shipNameFont.data.setScale(portLabelWorldHeight() / portLabelBaseLineHeight)
+        val layout = GlyphLayout(shipNameFont, text)
+        shipNameFont.draw(batch, text, at.x - layout.width / 2f, at.y + SHIP_NAME_ABOVE + layout.height + 8f * worldUnitsPerScreenPixel())
     }
 
     /** World units per screen pixel at the current zoom - multiplying a target ON-SCREEN pixel
@@ -1984,8 +2041,10 @@ class PortRoyaleGame(
         fogTexture.dispose()
         radialTexture.dispose()
         portLabelFont.dispose()
+        shipNameFont.dispose()
         mapTexture.dispose()
         ShipArt.dispose()
+        seaFightSights.dispose()
         PortFrame.dispose()
         portHubUI.dispose()
         marketUI.dispose()

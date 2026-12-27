@@ -4,14 +4,11 @@ import com.badlogic.gdx.math.Intersector
 import com.badlogic.gdx.math.MathUtils
 import com.badlogic.gdx.math.Vector2
 import com.portroyale.tiny.combat.CombatOutcome
-import com.portroyale.tiny.combat.FleetCombatResolver
-import com.portroyale.tiny.combat.FleetCombatResult
 import com.portroyale.tiny.diagnostics.GameLog
 import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.diagnostics.WorldWatchdog
 import com.portroyale.tiny.economy.Captain
 import com.portroyale.tiny.economy.FleetSimulation
-import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.economy.MarketState
 import com.portroyale.tiny.economy.OwnedShip
 import com.portroyale.tiny.economy.Player
@@ -25,16 +22,7 @@ import com.portroyale.tiny.ships.ShipTypes
 private const val WATCHDOG_INTERVAL_SECONDS = 5f
 private val PORT_SAFE_RADIUS = WorldScale.PORT_SAFE_RADIUS
 
-private const val SEA_EVENT_POOL_SIZE = 30
-private const val SEA_EVENT_TRIGGER_RADIUS = 90f
-private const val SEA_EVENT_RESPAWN_MIN = 45f
-private const val SEA_EVENT_RESPAWN_MAX = 120f
-private const val SEA_EVENT_SPAWN_ATTEMPTS = 200
-private const val CHEST_GOLD_MIN = 200
-private const val CHEST_GOLD_MAX = 800
-private const val CHEST_GOODS_MIN_QTY = 1
-private const val CHEST_GOODS_MAX_QTY = 3
-private const val CHEST_FALLBACK_GOLD = 100 // paid instead of goods when the hold is full
+/** What a sailor taken home pays for the passage. */
 private const val CASTAWAY_REWARD_MIN = 300
 private const val CASTAWAY_REWARD_MAX = 700
 
@@ -85,13 +73,9 @@ private val AI_SHIP_ENGAGE_RADIUS = Encounters.CONTACT_RADIUS
 // larger than the range at which hulls touch, so an outmatched pirate notices the player and
 // starts running well before combat can trigger.
 private val PIRATE_FLEE_AWARENESS_RADIUS = Encounters.SIGHT_RADIUS
-/** How long a pursuer will keep pushing against land before writing the chase off - see
- *  updatePursuit. Long enough to round a small obstruction, short enough that a ship never looks
- *  parked. */
-private const val PURSUIT_BLOCKED_GIVE_UP_SECONDS = 3f
-/** And how long it may go on without getting further than a ship's length from one spot. A Galleon
+/** How long a pursuer may go on without getting further than a ship's length from one spot. A Galleon
  *  that has sighted her prize dead astern takes nine seconds to come about and four more to get that
- *  far; nobody in open water takes longer. */
+ *  far; nobody in open water takes longer, and round the land there is a course to be laid. */
 private const val PURSUIT_PINNED_SECONDS = 20f
 /** How close two AI ships have to be before they start easing away from each other - a full
  *  Galleon length, see WorldScale.HULL_CLEARANCE. */
@@ -103,13 +87,6 @@ private val SEPARATION_SPEED_FRACTION = WorldScale.SEPARATION_SPEED_FRACTION
  *  Has to exceed SHIP_SEPARATION_RADIUS / AI_SHIP_ARRIVE_THRESHOLD, or crowding could still hold a
  *  ship just outside its own destination. */
 private const val DOCKING_APPROACH_MULTIPLIER = 3f
-/** Warships fight boldly and are averagely handy - AiShip has no manoeuvre stat of its own, so
- *  these stand in for one until ship armament is reworked in M10c. */
-private const val WARSHIP_MANEUVER = 55
-private const val WARSHIP_CAUTION = 0.25f
-/** Pirates press an attack on a merchantman harder than a navy presses a pirate - they are there
- *  for the cargo, not to keep order. */
-private const val PIRATE_CAUTION = 0.2f
 /** Seconds between a hunter looking around for a target. */
 private const val HUNT_DECISION_INTERVAL = 2.5f
 /** How long a ship that could not be given a route waits before asking again. */
@@ -117,6 +94,11 @@ private const val RETARGET_RETRY_SECONDS = 0.5f
 /** Headings to try, in degrees off the line home, when working out of a pocket - see findWayOut. */
 private val STRAND_ESCAPE_ANGLES = intArrayOf(0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180)
 private const val AI_REPAIR_SECONDS = 150f
+/** How much of her hull a pirate wants back before she leaves the lair again. */
+private const val MENDED = 0.9f
+/** How long a merchantman that got away hurt makes for the harbour she has chosen, before she thinks of
+ *  her voyage again. Nowhere is further off than this. */
+private const val LIMPING_SECONDS = 5 * 60f
 private const val ATTACK_COOLDOWN_MIN = 20f
 private const val ATTACK_COOLDOWN_MAX = 40f
 /** How far a lookout sees a sail - the same distance for everyone, see Encounters.SIGHT_RADIUS. */
@@ -170,8 +152,10 @@ private const val BERTH_RADIUS = WorldScale.GALLEON_LENGTH
  * altogether while they do - see [GameWorld.harboured].
  */
 private const val HARBOUR_OVERSTAY_SECONDS = 120f
-private const val REP_LOSS_TRADE = -8
+private const val REP_LOSS_TRADE = -12
 private const val REP_LOSS_MILITARY = -15
+/** What a merchantman's flag makes of it when the player takes a pirate off her. */
+private const val REP_FOR_RESCUE = 2
 // M10b persistence (see PortRoyaleGame.giveUpCooldownFor): a ship that just failed to catch its
 // target either peels off for a while (CAUTIOUS) or comes straight back (RELENTLESS) - military
 // hostility reuses reputation, a pirate reuses the tier gap in lieu of a separate fame stat
@@ -209,13 +193,6 @@ internal const val NEWS_REACH = 600f
 private const val LIVE_IN_TICK_SECONDS = 0.25f
 private const val LIVE_IN_COURSES = 6
 
-private val BOTTLE_MESSAGES = listOf(
-    "You find a bottle bobbing in the waves. A note inside reads: 'Fair winds to whoever finds this. - A forgotten sailor'",
-    "A bottle of rum drifts past your hull. You drink it. Nothing else happens.",
-    "An old bottle, corked and sealed with wax. Inside: a faded, illegible scrap of a map.",
-    "You fish a bottle out of the water. The note inside has dissolved to an unreadable smear."
-)
-
 enum class NavMode { MANUAL, AUTOPILOT }
 
 /** Caches the actual sailable route for a captain's CURRENT leg, so a fleet ship follows the
@@ -234,7 +211,7 @@ class FleetPathEntry(
 )
 
 /**
- * The world at sea, apart from the screen that shows it: AI ships, raids, sea events, the fleet's
+ * The world at sea, apart from the screen that shows it: AI ships, their fights, raids, the fleet's
  * routes, the watchdog, and the player's own hull. Built from the map, the ports and the player;
  * talks to the player only through [events].
  *
@@ -257,6 +234,12 @@ class GameWorld(
     val merchantmen = Merchantmen(this, events)
     /** When the pirates raid, where, and how it ends. */
     val raids = Raids(this, events)
+    /** The fights of the sea, all but the player's own. */
+    val fights = SeaFights(this, events)
+    /** What is left on the water where a ship went down. */
+    val wreckage = Wreckage(this, events)
+    /** Who is to take the place of the ships that are gone, and when. */
+    val newcomers = Newcomers(this)
     /** What the taverns have to say of the rest of the sea. */
     val tavernTalk = TavernTalk(this)
     /** The ship the player is after - see [updateShipHunt]. */
@@ -284,15 +267,14 @@ class GameWorld(
     /** The ship the player is being asked about ("Fight / Sail On"), until they answer - a
      *  captain must not sink it while they choose (REVIEW.md, finding 7). */
     var pendingEncounter: AiShip? = null
+    /** The flag of the merchantman the player's present enemy was at when they took it on. */
+    private var rescued: Faction? = null
 
     /** Ships already reported as having no way out, so a map problem is mentioned once rather
      *  than sixty times a second - see findWayOut. */
     val boxedInReported = mutableSetOf<Int>()
 
-    // Fixed-size pool of invisible random-event locations scattered across the water; each slot
-    // independently holds a live point or counts down to respawning one somewhere else (see
-    // updateSeaEvents()). A castaway event sets passengerDestination until delivered.
-    val seaEventSlots = List(SEA_EVENT_POOL_SIZE) { SeaEventSlot() }
+    /** Where the sailor aboard the player's ship wants to be taken - see [Wreckage]. */
     var passengerDestination: ResolvedPort? = null
 
     val shipPosition = Vector2()
@@ -317,87 +299,13 @@ class GameWorld(
     fun isNearAnyPort(pos: Vector2): Boolean =
         ports.any { it.worldPos.dst(pos) < PORT_SAFE_RADIUS }
 
-    /** One tick of the fixed-size sea-event pool: live points check for contact with the player,
-     *  spent points count down to respawning somewhere new. Deliberately not distance-culled to
-     *  "nearby" points only - the pool is small (SEA_EVENT_POOL_SIZE), so checking all of it every
-     *  frame is cheap. */
-    fun updateSeaEvents(delta: Float) {
-        for (slot in seaEventSlots) {
-            val point = slot.point
-            if (point != null) {
-                // With a passenger already aboard, a second castaway stays in the water until the
-                // first is delivered: picking them up used to overwrite the first passenger, who
-                // vanished with their reward (REVIEW.md, finding 9).
-                val berthTaken = point.type == SeaEventType.CASTAWAY && passengerDestination != null
-                if (!playerInPort && !berthTaken && shipPosition.dst(point.position) < SEA_EVENT_TRIGGER_RADIUS) {
-                    triggerSeaEvent(slot, point)
-                }
-            } else {
-                slot.respawnTimer -= delta
-                if (slot.respawnTimer <= 0f) spawnSeaEvent(slot)
-            }
-        }
-    }
-
-    fun spawnSeaEvent(slot: SeaEventSlot) {
-        var candidate: Vector2? = null
-        var attempt = 0
-        while (candidate == null && attempt < SEA_EVENT_SPAWN_ATTEMPTS) {
-            val x = GameRandom.nextFloat(0f, MapProjection.MAP_WIDTH)
-            val y = GameRandom.nextFloat(0f, MapProjection.MAP_HEIGHT)
-            if (worldMap.isWater(x, y) && !isNearAnyPort(Vector2(x, y))) {
-                candidate = Vector2(x, y)
-            }
-            attempt++
-        }
-        val position = candidate ?: run {
-            // Water-starved random draw (rare) - retry on the next tick instead of this frame.
-            slot.respawnTimer = 1f
-            return
-        }
-        // A castaway is only offered while the player isn't already carrying one, and one already
-        // in the water waits for the berth (see updateSeaEvents), so there's never ambiguity
-        // about which port a "deliver the castaway" arrival refers to.
-        val availableTypes = if (passengerDestination == null) {
-            SeaEventType.entries
-        } else {
-            SeaEventType.entries.filter { it != SeaEventType.CASTAWAY }
-        }
-        slot.point = SeaEventPoint(position, GameRandom.pick(availableTypes))
-    }
-
-    private fun triggerSeaEvent(slot: SeaEventSlot, point: SeaEventPoint) {
-        when (point.type) {
-            SeaEventType.BOTTLE -> events.toast(GameRandom.pick(BOTTLE_MESSAGES), ToastIcon.Bottle)
-            SeaEventType.CHEST_GOLD -> {
-                val amount = GameRandom.nextIntInclusive(CHEST_GOLD_MIN, CHEST_GOLD_MAX)
-                player.gold += amount
-                events.toast("You spot a floating chest and haul it aboard - ${amount}g inside!", ToastIcon.Coin)
-            }
-            SeaEventType.CHEST_GOODS -> {
-                if (player.cargoUsed >= player.cargoCapacity) {
-                    player.gold += CHEST_FALLBACK_GOLD
-                    events.toast(
-                        "You spot a floating chest, but your hold is full - you salvage only ${CHEST_FALLBACK_GOLD}g worth of loose coin from it.",
-                        ToastIcon.Coin
-                    )
-                } else {
-                    val good = GameRandom.pick(Good.entries)
-                    val qty = player.takeAboard(good, GameRandom.nextIntInclusive(CHEST_GOODS_MIN_QTY, CHEST_GOODS_MAX_QTY))
-                    events.toast("A half-sunken crate yields $qty ${good.displayName}!", ToastIcon.Cargo(good))
-                }
-            }
-            SeaEventType.CASTAWAY -> {
-                val destination = GameRandom.pick(ports)
-                passengerDestination = destination
-                events.toast(
-                    "You pull a half-drowned sailor from the water. They beg you to take them to ${destination.port.name}.",
-                    ToastIcon.Castaway
-                )
-            }
-        }
-        slot.point = null
-        slot.respawnTimer = GameRandom.nextFloat(SEA_EVENT_RESPAWN_MIN, SEA_EVENT_RESPAWN_MAX)
+    /** Somebody pulled out of the water asks to be taken to [port]. There is one berth for a passenger: with
+     *  one aboard already the next has to wait, or the first would vanish with their reward (REVIEW.md,
+     *  finding 9). Answers whether they came aboard. */
+    internal fun takePassenger(port: String): Boolean {
+        if (passengerDestination != null) return false
+        passengerDestination = ports.firstOrNull { it.port.name == port } ?: return false
+        return true
     }
 
     /** The castaway's part of arriving in [port]: if this is where they asked to go, they pay and
@@ -409,7 +317,7 @@ class GameWorld(
             player.gold += reward
             passengerDestination = null
             events.toast(
-                "You deliver the castaway to ${port.port.name}. Grateful, they press ${reward}g into your hand before disappearing into the crowd.",
+                "You bring the sailor home to ${port.port.name}. Grateful, they press ${reward}g into your hand before disappearing into the crowd.",
                 ToastIcon.Coin
             )
         }
@@ -430,7 +338,7 @@ class GameWorld(
             for (home in homePorts) aiShips.add(merchantmen.fitOut(home))
             repeat(MILITARY_SHIPS_PER_FACTION) {
                 val home = GameRandom.pick(homePorts).approachPoint
-                aiShips.add(AiShipFactory.military(faction, home.cpy()).anchoredAt(home))
+                aiShips.add(commission(AiShipFactory.military(faction, home.cpy())).anchoredAt(home))
             }
         }
         val lair = pirateLairAnchor()
@@ -476,6 +384,7 @@ class GameWorld(
             if (ship.role != AiShipRole.TRADE && GameRandom.nextFloat() < 0.5f) {
                 ship.path = ship.path.reversed()
                 ship.outbound = true
+                if (ship.role == AiShipRole.MILITARY) homeOf(ship)?.let { ship.boundFor = it.port.name }
             }
 
             val progress = GameRandom.nextFloat(SCATTER_MIN_PROGRESS, SCATTER_MAX_PROGRESS)
@@ -494,6 +403,33 @@ class GameWorld(
         return this
     }
 
+    /** Gives a new ship what she keeps until she sinks: a name nobody else afloat bears, nor anybody lately
+     *  sunk, and a temper. Every ship of the world comes through here, and so does one out of a save from
+     *  before they had either. */
+    internal fun commission(ship: AiShip): AiShip {
+        ship.name = ShipNames.pick(ship.role, ship.faction, namesInUse())
+        ship.temper = Temper.roll()
+        return ship
+    }
+
+    private fun namesInUse(): Set<String> = HashSet<String>().apply {
+        for (ship in aiShips) add(ship.name)
+        for (berth in merchantmen.inPort) add(berth.ship.name)
+        for (sinking in tavernTalk.sinkings) {
+            add(sinking.victor)
+            add(sinking.victim)
+        }
+    }
+
+    /** What her captain is like just now: a pirate among others of the trade is a bolder one. */
+    internal fun temperOf(ship: AiShip): Temper =
+        if (ship.role == AiShipRole.PIRATE && raids.active?.holds(ship) == true) ship.temper.inCompany() else ship.temper
+
+    /** [AiShip.hasHadEnough], for a ship as bold as she is just now. */
+    private fun hasHadEnough(ship: AiShip): Boolean = ship.currentHull <= ship.maxHull * temperOf(ship).breaksOffAt
+
+    private fun homeOf(ship: AiShip): ResolvedPort? = ports.minByOrNull { it.approachPoint.dst(ship.anchor) }
+
     /** The lair itself, snapped to sailable water. It was measured to be open sea, but the map is
      *  due to be redrawn in M16 and a hand-drawn coastline could move under it. */
     /** A pirate already at work somewhere worth working, with part of its cruise behind it.
@@ -501,7 +437,7 @@ class GameWorld(
     private fun pirateOnStation(): AiShip {
         val ground = pickCruisingGround()
         val start = ground ?: pirateBerth()
-        val ship = AiShipFactory.pirate(start.cpy()).anchoredAt(start)
+        val ship = commission(AiShipFactory.pirate(start.cpy())).anchoredAt(start)
         if (ground != null) {
             ship.voyage = PirateVoyage.CRUISING
             ship.cruisingGround = ground.cpy()
@@ -631,6 +567,10 @@ class GameWorld(
             merchantmen.retarget(ship)
             return
         }
+        if (ship.role == AiShipRole.MILITARY) {
+            patrol(ship)
+            return
+        }
         // Several attempts, because a destination can legitimately be no good: A* returns an
         // empty route for a place the ship is already sitting on, and the old code could not tell
         // that apart from "no route exists" - it left the ship with no route at all, which is a
@@ -639,8 +579,7 @@ class GameWorld(
         // and pirates home from a cruise sat down permanently for exactly this reason.
         repeat(RETARGET_ATTEMPTS) {
             val destination = when (ship.role) {
-                AiShipRole.TRADE -> return // has voyages of its own, above
-                AiShipRole.MILITARY -> if (ship.outbound) weightedPort(ship)?.approachPoint else ship.anchor
+                AiShipRole.TRADE, AiShipRole.MILITARY -> return // have voyages of their own, above
                 // A pirate goes where its cruise says, not where the old home-waters weighting
                 // pulled it - that weighting is precisely what kept the whole fleet in one corner.
                 AiShipRole.PIRATE -> when (ship.voyage) {
@@ -649,15 +588,7 @@ class GameWorld(
                     PirateVoyage.HOMEBOUND -> pirateBerth()
                 }
             }
-            if (destination == null || destination.dst(ship.position) <= AI_SHIP_ARRIVE_THRESHOLD * 2) {
-                // Nowhere to go because it is already there. For a warship that means the leg is
-                // over: homeward has reached home, so the next one is outward. Turning the leg
-                // over only on a successful course - which is what this used to do - left a
-                // warship that had just moored asking for a route to the spot it was moored on,
-                // getting none, and lying there for the rest of the session while the watchdog
-                // stayed silent because ships in harbour are not reported.
-                if (ship.role == AiShipRole.MILITARY) ship.outbound = !ship.outbound
-            } else {
+            if (destination != null && destination.dst(ship.position) > AI_SHIP_ARRIVE_THRESHOLD * 2) {
                 val newPath = routeTo(ship.position, destination)
                 if (newPath.isNullOrEmpty()) {
                     // That cruising ground cannot be reached from here. Left set, it would be
@@ -672,11 +603,44 @@ class GameWorld(
                     ship.pathIndex = 0
                     ship.destination = destination.cpy()
                     ship.routeRelays++
-                    if (ship.role == AiShipRole.MILITARY) ship.outbound = !ship.outbound
                     return
                 }
             }
         }
+    }
+
+    /**
+     * A warship's round: out to a port of her flag, home again, and into harbour at either end, where she is
+     * put right if she needs it (see [Merchantmen.putIn]). Answers whether she is on her way.
+     *
+     * Several tries, for the reasons given above, and one more: a warship that finds she is where she
+     * wanted to go has come to the end of the leg, and the next one goes the other way.
+     */
+    internal fun patrol(ship: AiShip): Boolean {
+        ports.firstOrNull { it.port.name == ship.boundFor }?.let { bound ->
+            return merchantmen.putIn(ship, bound) || layCourseTo(ship, bound)
+        }
+        repeat(RETARGET_ATTEMPTS) {
+            val to = if (ship.outbound) weightedPort(ship) else homeOf(ship)
+            if (to == null || to.port.name == raids.besieged || to.approachPoint.dst(ship.position) <= AI_SHIP_ARRIVE_THRESHOLD * 2) {
+                ship.outbound = !ship.outbound
+            } else if (layCourseTo(ship, to)) {
+                ship.boundFor = to.port.name
+                ship.outbound = !ship.outbound
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun layCourseTo(ship: AiShip, port: ResolvedPort): Boolean {
+        val route = routeTo(ship.position, port.approachPoint)
+        if (route.isNullOrEmpty()) return false
+        ship.path = route
+        ship.pathIndex = 0
+        ship.destination = port.approachPoint.cpy()
+        ship.routeRelays++
+        return true
     }
 
     /**
@@ -732,6 +696,7 @@ class GameWorld(
      *  player (has to deliberately click one to go after it - see [handleInput] / [huntedShip]),
      *  and by extension never hostile to a fleet captain either. */
     fun isHostile(ship: AiShip, targetTier: Int): Boolean {
+        if (hasHadEnough(ship)) return false // she has a hole in her, and other things on her mind
         if (ship.role == AiShipRole.PIRATE) return ship.tier >= targetTier
         if (ship.role != AiShipRole.MILITARY) return false
         val faction = ship.faction ?: return false
@@ -748,37 +713,6 @@ class GameWorld(
      *  weakest possible tier (irrelevant in practice for the player - checkAiEncounters already
      *  exempts it from every encounter, hostile or not; a fleet ship is never a Wreck at all). */
     fun shipTier(shipType: ShipType): Int = (ShipTypes.ALL.indexOf(shipType) + 1).coerceAtLeast(1)
-
-    /** Keeps the ambient population roughly constant - a sunk ship is replaced by a fresh one of
-     *  the same role/faction rather than slowly depleting the world. */
-    /** A replacement comes from where its kind lives, not from wherever there happens to be a
-     *  port: a new pirate sails out of the Sea of Pirates like the one it replaces. */
-    fun respawnReplacement(defeated: AiShip) {
-        val spot = if (defeated.faction != null) {
-            ports.filter { it.port.faction == defeated.faction }
-                .let { if (it.isEmpty()) null else GameRandom.pick(it) }?.approachPoint
-        } else {
-            pirateLairAnchor()
-        } ?: return
-        if (defeated.role == AiShipRole.TRADE) {
-            merchantmen.replace(defeated)
-            return
-        }
-        if (defeated.role == AiShipRole.PIRATE) {
-            // A replacement that always appears at the lair is how the north-west corner filled
-            // up: every pirate lost anywhere on the map came back there and had to sail out
-            // again. The trade goes on wherever it was going on.
-            aiShips.add(pirateOnStation())
-            return
-        }
-        val replacement = when (defeated.role) {
-            AiShipRole.TRADE -> return // replaced above
-            AiShipRole.MILITARY -> AiShipFactory.military(defeated.faction!!, spot.cpy())
-            AiShipRole.PIRATE -> AiShipFactory.pirate(spot.cpy())
-        }
-        replacement.anchor = spot.cpy()
-        aiShips.add(replacement)
-    }
 
     /** The water-adjacent point findPath should actually route to/from - a port's raw worldPos
      *  can sit on or right against land, same reason the player's own autopilot targets
@@ -895,33 +829,192 @@ class GameWorld(
      * world, whoever flew that flag replaces it, and anyone chasing the deceased needs a new
      * target.
      */
-    fun sinkShip(ship: AiShip, victor: String) {
+    fun sinkShip(ship: AiShip, victor: String, by: AiShip? = null) {
         // Every way a ship leaves the world comes through here, and only once: a ship already
         // gone is not replaced a second time (REVIEW.md, finding 7).
         if (!aiShips.remove(ship)) return
         val raid = raids.onSunk(ship)
-        forget(ship, "is sunk: $victor got to it first")
+        val hold = ship.hold
+        forget(ship, "is sunk: $victor got to her first")
         merchantmen.lost(ship, victor)
-        respawnReplacement(ship)
+        wreckage.left(ship, hold, by)
+        tavernTalk.sinkings.record(ship, by)
+        newcomers.takePlaceOf(ship)
+        events.wentDown(ship.spritePath, ship.position, ship.headingDeg)
         val where = if (raid != null) " near $raid" else ""
         // Logged, never announced. NPCs fight each other constantly now, and a toast for every
         // sinking within sight buries the player under notifications about ships that are none of
-        // their business. What happened on the water is told by the water - the sink marks a raid
-        // leaves - not by a popup.
-        GameLog.log(GameLog.Category.COMBAT, "$victor sank ${ship.displayName}$where")
+        // their business. What happened on the water is told by the water - by what floats there, and
+        // the marks a raid leaves - not by a popup.
+        GameLog.log(GameLog.Category.COMBAT, "$victor sank ${ship.logName}$where")
     }
 
-    /** Nobody goes on chasing, fleeing from or steering round a ship that is not in the sea any
+    /** [ship] leaves the sea for a harbour, and whatever she was about there with it. */
+    internal fun dropEverything(ship: AiShip) {
+        breakOffChase(ship, rest = false)
+        abandonPursuit(ship)
+    }
+
+    /** Nobody goes on chasing, fighting, fleeing from or steering round a ship that is not in the sea any
      *  more, sunk or in port: a reference to it would point at nothing a save could bring back.
      *  If it was the player who was after her, they are told her [fate]. */
     internal fun forget(ship: AiShip, fate: String) {
-        if (ship === huntedShip) endHunt("The ${ship.displayName} you were after $fate.")
+        if (ship === huntedShip) endHunt("${ship.called.replaceFirstChar { it.uppercase() }} you were after $fate.")
+        fights.withdraw(ship)
         for (other in aiShips) {
             if (other.quarry === ship) other.quarry = null
             if (other.fleeingFrom === ship) other.fleeingFrom = null
             if (other.avoidedThreat === ship) other.avoidedThreat = null
         }
     }
+
+    // --- what comes of the fights of the sea - see SeaFights ----------------------------------------
+
+    /** Every hunter that has come within gunshot of what it was after opens fire. */
+    private fun openFire() {
+        for (hunter in aiShips.toList()) {
+            val prey = hunter.quarry ?: continue
+            if (fights.of(hunter) != null || hunter.position.dst(prey.position) >= GUN_RANGE) continue
+            if (isNearAnyPort(hunter.position) || isNearAnyPort(prey.position)) continue
+            // Whether it comes to a fight or two are at her already, this chase is over.
+            breakOffChase(hunter, rest = false)
+            if (!fights.hasRoomOn(prey)) continue
+            breakOffChase(prey, rest = false)
+            abandonPursuit(prey)
+            fights.open(hunter, prey)
+        }
+    }
+
+    /** [ship] has nobody left to fight. Reloading, sorting out the rigging, plugging the holes: for a while
+     *  she is not to be had for another. */
+    internal fun fightOver(ship: AiShip) {
+        if (ship.role != AiShipRole.TRADE) ship.attackCooldown = GameRandom.nextFloat(ATTACK_COOLDOWN_MIN, ATTACK_COOLDOWN_MAX)
+        // Where her course led from is not where she is.
+        ship.path = emptyList()
+        ship.pathIndex = 0
+    }
+
+    /** [fighter] has had enough of a fight and makes off. */
+    internal fun brokeOff(fighter: Fighter, from: Fighter) {
+        when (fighter) {
+            is ShipFighter -> {
+                limpHome(fighter.ship, (from as? ShipFighter)?.ship)
+                if (from is CaptainFighter) {
+                    from.captain.lastReport = "${from.captain.name} beat off ${fighter.ship.introduced}."
+                }
+            }
+            is CaptainFighter -> {
+                val tier = shipTier(fighter.vessel.shipType)
+                for (ship in fights.engaged.filter { it.foe === fighter || it === from }.mapNotNull { (it as? ShipFighter)?.ship }) {
+                    abandonPursuit(ship)
+                    ship.giveUpCooldown = giveUpCooldownFor(ship, tier)
+                }
+                fighter.captain.lastReport = "${fighter.captain.name} broke off from ${introduced(from)}, ship battered but afloat."
+                limpToShelter(fighter, (from as? ShipFighter)?.ship ?: return)
+            }
+        }
+    }
+
+    /** A captain does what everybody does with a hole in the hull, and what a paying-attention player would:
+     *  runs for the nearest harbour, to be put right there at the player's cost before going on. Without a
+     *  course there the voyage goes on as it was. */
+    private fun limpToShelter(fighter: CaptainFighter, enemy: AiShip) {
+        val captain = fighter.captain
+        val haven = shelters().minByOrNull { it.approachPoint.dst(fighter.position) } ?: return
+        val report = captain.lastReport
+        if (runForShelter(captain, fighter.vessel, fighter.position, haven, enemy)) {
+            captain.lastReport = "$report Making for ${haven.port.name} to be mended."
+        }
+    }
+
+    private fun introduced(fighter: Fighter): String = (fighter as? ShipFighter)?.ship?.introduced ?: fighter.called
+
+    /**
+     * A ship that has had enough goes to be mended: a pirate to the lair, a warship to the nearest port of
+     * her own flag, a merchantman into any harbour that will have her. Nobody goes into a town with
+     * pirates lying off it.
+     *
+     * The course is laid at once and outside the frame's ration: it happens some dozens of times an hour.
+     * [enemy] is the ship of the world she has it from, if it was one.
+     */
+    private fun limpHome(ship: AiShip, enemy: AiShip?) {
+        breakOffChase(ship, rest = false)
+        abandonPursuit(ship)
+        ship.path = emptyList()
+        ship.pathIndex = 0
+        ship.giveUpCooldown = maxOf(ship.giveUpCooldown, GIVE_UP_COOLDOWN_CAUTIOUS)
+        raids.leave(ship)
+        when (ship.role) {
+            AiShipRole.PIRATE -> {
+                raids.sendHome(ship)
+                runFor(ship, pirateBerth())
+            }
+            AiShipRole.MILITARY -> {
+                val haven = shelters().filter { it.port.faction == ship.faction }.ifEmpty { shelters() }
+                    .minByOrNull { it.approachPoint.dst(ship.position) } ?: return
+                ship.boundFor = haven.port.name
+                runFor(ship, haven.approachPoint)
+            }
+            AiShipRole.TRADE -> {
+                val haven = enemy?.let { refugeFrom(ship, it) }
+                    ?: shelters().minByOrNull { it.approachPoint.dst(ship.position) }?.approachPoint ?: return
+                if (!runFor(ship, haven) || enemy == null) return
+                ship.fleeingFrom = enemy
+                ship.fleeCommitment = LIMPING_SECONDS
+            }
+        }
+    }
+
+    private fun runFor(ship: AiShip, haven: Vector2): Boolean {
+        val route = worldMap.findPath(ship.position, haven)
+        if (route.isNullOrEmpty()) return false
+        ship.path = route
+        ship.pathIndex = 0
+        ship.destination = haven.cpy()
+        return true
+    }
+
+    /** [fighter] has been sunk by [victor]. */
+    internal fun sunkInFight(fighter: Fighter, victor: Fighter) {
+        when (fighter) {
+            is ShipFighter -> {
+                val ship = fighter.ship
+                val prize = ship.goldReward
+                val by = (victor as? ShipFighter)?.ship
+                if (by != null) {
+                    by.sunk++
+                    raids.countPrize(by, ship)
+                }
+                sinkShip(ship, victor.called, by)
+                if (victor is CaptainFighter) {
+                    player.gold += prize
+                    victor.captain.totalProfit += prize
+                    victor.captain.lastReport = "${victor.captain.name} sank ${ship.introduced}, and claimed ${prize}g."
+                }
+            }
+            is CaptainFighter -> loseCaptain(fighter, victor)
+        }
+    }
+
+    /** Defeat is total and permanent for a captain, as it has always been: no rescue, no way back. */
+    private fun loseCaptain(fighter: CaptainFighter, victor: Fighter) {
+        val captain = fighter.captain
+        val ship = (victor as? ShipFighter)?.ship
+        ship?.let { it.sunk++ }
+        events.toast(
+            "Your captain ${captain.name} was caught by ${introduced(victor)}, and lost - " +
+                "along with their ship and everything aboard.",
+            ToastIcon.Castaway
+        )
+        GameLog.log(GameLog.Category.FLEET, "${captain.name} lost with their ship to ${ship?.logName ?: victor.called}")
+        wreckage.leftByCaptain(captain, fighter.position, ship)
+        events.wentDown(fighter.vessel.shipType.spritePath, fighter.position, fighter.headingDeg)
+        // Whoever else was after them has nobody to be after now.
+        for (other in aiShips) if (other.pursuingCaptain === captain) abandonPursuit(other)
+        FleetSimulation.loseCaptain(player, captain)
+    }
+
+    internal fun portNearest(point: Vector2): ResolvedPort? = ports.minByOrNull { it.approachPoint.dst(point) }
 
     /** The ports whose news reaches the player as it happens: those less than a minute's sail
      *  from them or from the ship of one of their captains. */
@@ -935,7 +1028,7 @@ class GameWorld(
      * opens on markets that trade has been at work on and not on the table's plain numbers.
      *
      * Ships and stores only: the calendar stands still, and nothing is announced - no raids, no
-     * sea events. The player should be lying off a port, where nobody will trouble them.
+     * captains. The player should be lying off a port, where nobody will trouble them.
      */
     fun liveIn(seconds: Float) {
         val allowance = routeBudget
@@ -951,8 +1044,8 @@ class GameWorld(
 
     fun updateAiShips(delta: Float) {
         updateEncounters(delta)
+        newcomers.update(delta)
         merchantmen.update(delta)
-        val myTier = shipTier(player.ship)
         // Started from a different ship each frame. Laying courses is rationed, and the ration is
         // spent in the order ships are visited - so a fixed order means the same unlucky ships at
         // the end of the list are refused every single time, for ever, while the ones at the
@@ -982,6 +1075,8 @@ class GameWorld(
             // that STARTS on land, so a ship that has somehow ended up ashore can neither move
             // nor be given anywhere to go, and would sit there for the rest of the session.
             if (!worldMap.isWater(ship.position.x, ship.position.y)) refloat(ship)
+            // In a fight she steers by the enemy, and that is done for all of them together below.
+            if (fights.holds(ship)) continue
             repairInHomeWaters(ship, delta)
             if (runsFromPlayer(ship)) {
                 // Nothing else is on her mind: not a prize, nor whoever else is about.
@@ -1031,76 +1126,37 @@ class GameWorld(
         // After the loop, for the same reason the fights are: going into port takes a ship off the
         // very list being walked.
         merchantmen.berthArrivals()
-        resolveContacts()
+        // And so does a fight: it can sink a ship.
+        openFire()
+        fights.update(delta)
         // After everyone has moved, not during: separating mid-loop would push ships that have
         // already had their turn this frame and leave the result dependent on list order.
         separateAiShips(delta)
+        wreckage.update(delta)
     }
 
-    /** M11: a hostile ship that spots a target (the player, or any active fleet captain's ship)
-     *  within [PIRATE_FLEE_AWARENESS_RADIUS] breaks off its patrol and heads straight for it -
-     *  the counterpart to [keepClearOfPlayer], but steered straight at the target with no course
-     *  laid (recomputing a real path every frame toward a moving target is wasted work; this
-     *  bails out on hitting land rather than risk crossing it). Once locked onto a target it
-     *  won't retarget mid-chase (see ship.isPursuing) - reconsidering every frame would mean a
-     *  target juking sideways instantly "erases" the fact it was ever spotted, which reads as the
-     *  ship being oblivious rather than persistent. Returns true when pursuit consumed this
-     *  ship's movement for the frame, so the caller skips normal patrol movement. */
+    /**
+     * After the player, or the ship of one of their captains: a hostile ship that sights one of them within
+     * [PIRATE_FLEE_AWARENESS_RADIUS] leaves what it was doing and goes after it. Once after one it does not
+     * change its mind for another (see [AiShip.isPursuing]): reconsidering every frame would mean that a
+     * target juking sideways had never been seen.
+     *
+     * Straight for them while the water between is open, and round the land by the route finder when it is
+     * not, as the player's own hunt goes ([updateShipHunt]). It used to be straight at them and nothing
+     * else, and whoever put an island between was safe behind it. Now what puts an end to it is the
+     * temper of the one who is after them: some tire of it in half a minute.
+     *
+     * Returns true when this was the ship's turn, so that the caller leaves her ordinary course alone.
+     */
     private fun updatePursuit(ship: AiShip, delta: Float): Boolean {
-        if (ship.giveUpCooldown > 0f) {
-            ship.isPursuing = false
-            ship.pursuingCaptain = null
-            return false
-        }
-        // Orders can outlive their target. A ship chasing the player who has since been reduced
-        // to the ship's boat would otherwise keep closing on something it will never be allowed
-        // to fight, and hang over it in circles until its own give-up timer expired.
-        if (ship.isPursuing && ship.pursuingCaptain == null && !player.ship.attackable) {
+        if (ship.isPursuing && (ship.giveUpCooldown > 0f || !stillThere(ship.pursuingCaptain))) {
             abandonPursuit(ship)
             return false
         }
-        // The same for a captain lost or recalled since: the chase used to go on after a ghost on
-        // the captain's old course (REVIEW.md, finding 32).
-        val chased = ship.pursuingCaptain
-        if (ship.isPursuing && chased != null &&
-            (chased !in player.captains || chased.isIdle || chased.isInPort(GameClock.totalGameMinutes))
-        ) {
-            abandonPursuit(ship)
-            return false
-        }
-        if (!ship.isPursuing) {
-            var bestDist = PIRATE_FLEE_AWARENESS_RADIUS
-            var bestCaptain: Captain? = null
-            var found = false
-            // Nobody sets out after a ship in safe water, only to think better of it the same moment.
-            if (!playerInPort && player.ship.attackable && !isNearAnyPort(shipPosition) && isHostile(ship, shipTier(player.ship))) {
-                val dist = ship.position.dst(shipPosition)
-                if (dist < bestDist) {
-                    bestDist = dist
-                    found = true
-                }
-            }
-            for (captain in player.captains) {
-                if (captain.isIdle || captain.isInPort(GameClock.totalGameMinutes)) continue
-                val ownedShip = player.ownedShips.find { it.id == captain.shipId } ?: continue
-                if (!isHostile(ship, shipTier(ownedShip.shipType))) continue
-                val pos = fleetShipTransform(captain)?.first ?: continue
-                val dist = ship.position.dst(pos)
-                if (dist < bestDist && !isNearAnyPort(pos)) {
-                    bestDist = dist
-                    bestCaptain = captain
-                    found = true
-                }
-            }
-            if (!found) return false
-            ship.isPursuing = true
-            ship.pursuingCaptain = bestCaptain
-            // Wherever she lay before is no part of this chase - see PURSUIT_PINNED_SECONDS.
-            ship.berthMark.set(ship.position)
-            ship.berthedFor = 0f
-        }
+        if (ship.giveUpCooldown > 0f || !ship.isPursuing && !sightsSomebody(ship)) return false
 
-        val targetPos = ship.pursuingCaptain?.let { fleetShipTransform(it)?.first } ?: shipPosition
+        val chased = ship.pursuingCaptain
+        val targetPos = if (chased == null) shipPosition else fleetShipTransform(chased)?.first ?: shipPosition
         val dist = ship.position.dst(targetPos)
         // A quarry that has reached harbour is gone. Ports are safe (see isNearAnyPort), so
         // hanging about outside one can never pay off - and it was exactly what left pirates
@@ -1109,32 +1165,90 @@ class GameWorld(
             abandonPursuit(ship)
             return false
         }
-        // Under way all this time and still where she was: there is land between them. The count of
-        // blocked moments below misses it, for she backs off the shore a little, runs at it again,
-        // and every such step starts that count from nothing - a pirate and a player on two sides
-        // of a cay near Nassau kept it up for four minutes.
+        ship.pursuitSeconds += delta
+        if (ship.pursuitSeconds >= temperOf(ship).chaseSeconds) {
+            abandonPursuit(ship)
+            ship.giveUpCooldown = giveUpCooldownFor(ship, tierOf(chased))
+            return false
+        }
+        // Under way all this time and still where she was: whatever the chart says, there is no getting
+        // through here.
         if (ship.berthedFor >= PURSUIT_PINNED_SECONDS) {
             giveUpBlockedPursuit(ship)
             return false
         }
-        val dx = targetPos.x - ship.position.x
-        val dy = targetPos.y - ship.position.y
-        val len = Vector2(dx, dy).len().coerceAtLeast(0.01f)
-        val nx = dx / len
-        val ny = dy / len
-        if (steer(ship, nx, ny, delta)) {
-            ship.pursuitBlockedFor = 0f
-            return true
-        }
+        return pursue(ship, targetPos, dist, delta)
+    }
 
-        // Land in the way. Pursuit is straight-line steering with no route around anything, so
-        // returning true here (as it used to) told the caller "handled" and skipped the ship's
-        // ordinary path movement as well - leaving it frozen on the spot, chasing something it
-        // could never reach. Fall back to the patrol path this frame, and give up the chase if
-        // the way stays blocked.
-        ship.pursuitBlockedFor += delta
-        if (ship.pursuitBlockedFor >= PURSUIT_BLOCKED_GIVE_UP_SECONDS) giveUpBlockedPursuit(ship)
-        return false
+    /** Orders can outlive their target: the player has been reduced to the ship's boat, a captain has been
+     *  lost or recalled since, or is safe in port. The chase used to go on after a ghost on the captain's
+     *  old course (REVIEW.md, finding 32). */
+    private fun stillThere(captain: Captain?): Boolean =
+        if (captain == null) !playerInPort && player.ship.attackable
+        else captain in player.captains && !captain.isIdle && !captain.isInPort(GameClock.totalGameMinutes)
+
+    private fun tierOf(captain: Captain?): Int {
+        if (captain == null) return shipTier(player.ship)
+        return player.ownedShips.find { it.id == captain.shipId }?.let { shipTier(it.shipType) } ?: 1
+    }
+
+    /** Looks for somebody of the player's to go after, and goes after the nearest. */
+    private fun sightsSomebody(ship: AiShip): Boolean {
+        if (ship.role == AiShipRole.TRADE || ship.attackCooldown > 0f) return false
+        var bestDist = PIRATE_FLEE_AWARENESS_RADIUS
+        var bestCaptain: Captain? = null
+        var found = false
+        // Nobody sets out after a ship in safe water, only to think better of it the same moment.
+        if (stillThere(null) && !isNearAnyPort(shipPosition) && isHostile(ship, tierOf(null))) {
+            val dist = ship.position.dst(shipPosition)
+            if (dist < bestDist) {
+                bestDist = dist
+                found = true
+            }
+        }
+        for (captain in player.captains) {
+            if (!stillThere(captain) || !isHostile(ship, tierOf(captain)) || !fights.hasRoomOn(captain)) continue
+            val pos = fleetShipTransform(captain)?.first ?: continue
+            val dist = ship.position.dst(pos)
+            if (dist < bestDist && !isNearAnyPort(pos)) {
+                bestDist = dist
+                bestCaptain = captain
+                found = true
+            }
+        }
+        if (!found) return false
+        ship.isPursuing = true
+        ship.pursuingCaptain = bestCaptain
+        ship.pursuitSeconds = 0f
+        ship.repathCooldown = 0f
+        // Wherever she lay before is no part of this chase - see PURSUIT_PINNED_SECONDS.
+        ship.berthMark.set(ship.position)
+        ship.berthedFor = 0f
+        return true
+    }
+
+    private fun pursue(ship: AiShip, target: Vector2, range: Float, delta: Float): Boolean {
+        val dx = target.x - ship.position.x
+        val dy = target.y - ship.position.y
+        if (worldMap.openRun(ship.position, target, inshore = range < HUNT_CLOSE_RANGE)) {
+            // The way round, or wherever she was bound before, is of no more use.
+            ship.path = emptyList()
+            ship.pathIndex = 0
+            ship.repathCooldown = 0f
+            if (steer(ship, dx, dy, delta)) return true
+        }
+        ship.repathCooldown -= delta
+        if (ship.repathCooldown <= 0f || ship.pathIndex >= ship.path.size) {
+            routeTo(ship.position, target.cpy())?.takeIf { it.isNotEmpty() }?.let { route ->
+                ship.path = route
+                ship.pathIndex = 0
+                ship.repathCooldown = Encounters.CHASE_REPATH_SECONDS
+            }
+        }
+        // No course to be had this frame, or none at all: as near as she can get, until there is one.
+        if (ship.pathIndex >= ship.path.size) return steer(ship, dx, dy, delta)
+        Pilot.follow(ship, AI_SHIP_ARRIVE_THRESHOLD, delta, worldMap::isWater)
+        return true
     }
 
     private fun giveUpBlockedPursuit(ship: AiShip) {
@@ -1142,7 +1256,7 @@ class GameWorld(
         // the same spot is how a map problem announces itself.
         GameLog.log(
             GameLog.Category.AI,
-            "${ship.displayName} gave up a chase - blocked by land at " +
+            "${ship.logName} gave up a chase - blocked by land at " +
                 "${ship.position.x.toInt()}, ${ship.position.y.toInt()}"
         )
         abandonPursuit(ship)
@@ -1156,7 +1270,7 @@ class GameWorld(
         val sweepGameSeconds = watchdogWorldSeconds
         val swept = watchdog.update(realDelta) { reporter ->
             for (ship in aiShips) {
-                val id = "${ship.displayName}#${ship.id}"
+                val id = ship.logName
                 val position = ship.position
                 if (!position.x.isFinite() || !position.y.isFinite()) {
                     reporter.problem("$id/nan") { "$id has a non-finite position ($position)" }
@@ -1172,7 +1286,8 @@ class GameWorld(
                 // A hull at anchor is not a hull in trouble: a harbour is where ships are
                 // supposed to sit still, and for a pirate the lair is the harbour.
                 val inHarbour = isNearAnyPort(position)
-                val atRest = inHarbour || PirateSea.contains(position)
+                // And ships that fight go round and round.
+                val atRest = inHarbour || PirateSea.contains(position) || fights.of(ship) != null
                 // Excused from the check below, but not from ever leaving - see AiShip.berthMark.
                 if (inHarbour && ship.berthedFor > HARBOUR_OVERSTAY_SECONDS) {
                     reporter.problem("$id/harbour-bound") {
@@ -1197,25 +1312,34 @@ class GameWorld(
             }
             lastWatchdogPositions.keys.retainAll(aiShips.toSet())
 
-            // Every loss is replaced, so the fleet is a fixed size. If it is not, a replacement
-            // failed to be created somewhere and the seas are quietly emptying - which is
-            // precisely the sort of slow drain nobody can spot by eye.
+            // Every loss is replaced in time, so the ships at sea, in port and still to come are always
+            // as many. If they are not, a replacement failed to be created somewhere and the seas are
+            // quietly emptying - which is precisely the sort of slow drain nobody can spot by eye.
             for (berth in merchantmen.inPort) {
                 if (berth.secondsLeft < -HARBOUR_OVERSTAY_SECONDS) {
-                    reporter.problem("${berth.ship.displayName}#${berth.ship.id}/cannot-leave") {
-                        "${berth.ship.displayName}#${berth.ship.id} has been ready to leave " +
+                    reporter.problem("${berth.ship.logName}/cannot-leave") {
+                        "${berth.ship.logName} has been ready to leave " +
                             "${berth.port.port.name} for ${-berth.secondsLeft.toInt()}s and cannot"
                     }
                 }
             }
             val expected = ports.size + MILITARY_SHIPS_PER_FACTION * Faction.entries.size + PIRATE_SHIP_COUNT
-            if (aiShips.size + merchantmen.inPort.size < expected) {
+            if (aiShips.size + merchantmen.inPort.size + newcomers.awaited.size < expected) {
                 reporter.problem("fleet/short") {
-                    "fleet is ${aiShips.size} ships and ${merchantmen.inPort.size} in port, expected $expected " +
+                    "fleet is ${aiShips.size} ships, ${merchantmen.inPort.size} in port and " +
+                        "${newcomers.awaited.size} to come, expected $expected " +
                         "(${aiShips.count { it.role == AiShipRole.TRADE }} trade, " +
                         "${aiShips.count { it.role == AiShipRole.MILITARY }} military, " +
                         "${aiShips.count { it.role == AiShipRole.PIRATE }} pirate)"
                 }
+            }
+
+            // Nothing is allowed to gather on the water for good.
+            wreckage.afloat.firstOrNull { it.secondsLeft <= 0f }?.let { wreck ->
+                reporter.problem("wreck/${wreck.of}") { "what is left of ${wreck.of} should have sunk ${-wreck.secondsLeft.toInt()}s ago" }
+            }
+            for (fighter in fights.engaged) {
+                if (fighter.hull <= 0) reporter.problem("fight/${fighter.called}") { "${fighter.called} fights on with no hull left" }
             }
 
             for (captain in player.captains) {
@@ -1270,8 +1394,9 @@ class GameWorld(
             if (toPlayer < PIRATE_FLEE_AWARENESS_RADIUS * PURSUIT_GIVE_UP_MULTIPLIER) {
                 add("player ${toPlayer.toInt()}u off")
             }
-            ship.quarry?.let { add("chasing ${it.displayName}#${it.id} ${ship.chaseSeconds.toInt()}s") }
-            ship.fleeingFrom?.let { add("fleeing ${it.displayName}#${it.id}") }
+            ship.quarry?.let { add("chasing ${it.logName} ${ship.chaseSeconds.toInt()}s") }
+            ship.fleeingFrom?.let { add("fleeing ${it.logName}") }
+            fights.of(ship)?.let { add(if (it.isLeaving) "breaking off" else "fighting ${it.foe?.called ?: "nobody"}") }
             if (ship.avoidedThreat != null) add("avoiding")
             raids.active?.takeIf { it.holds(ship) }?.let { raid ->
                 val side = if (ship.role == AiShipRole.PIRATE) "raid-band" else "squadron"
@@ -1280,7 +1405,6 @@ class GameWorld(
             add("route ${ship.pathIndex}/${ship.path.size}")
             if (ship.routeRelays > 0) add("${ship.routeRelays} courses laid this sweep")
             if (ship.retargetCooldown > 0f) add("waiting-for-course")
-            if (ship.pursuitBlockedFor > 0f) add("blocked ${ship.pursuitBlockedFor.toInt()}s")
             val nearest = ports.minByOrNull { it.approachPoint.dst(ship.position) }
             if (nearest != null) {
                 add("${nearest.approachPoint.dst(ship.position).toInt()}u off ${nearest.port.name}")
@@ -1289,6 +1413,9 @@ class GameWorld(
         }
         return "(${state.joinToString(", ")})"
     }
+
+    /** How long it takes to make [ship] as good as new. */
+    internal fun secondsToMend(ship: AiShip): Float = (1f - ship.currentHull.toFloat() / ship.maxHull) * AI_REPAIR_SECONDS
 
     internal fun repairInHomeWaters(ship: AiShip, delta: Float) {
         if (ship.currentHull >= ship.maxHull) return
@@ -1300,7 +1427,12 @@ class GameWorld(
                     it.worldPos.dst(ship.position) < WorldScale.PORT_SAFE_RADIUS
             }
         }
-        if (!sheltered) return
+        if (sheltered) mend(ship, delta)
+    }
+
+    /** What [delta] seconds of a careener's work do for [ship]. */
+    internal fun mend(ship: AiShip, delta: Float) {
+        if (ship.currentHull >= ship.maxHull) return
         ship.repairProgress += ship.maxHull * delta / AI_REPAIR_SECONDS
         val whole = ship.repairProgress.toInt()
         if (whole > 0) {
@@ -1343,7 +1475,7 @@ class GameWorld(
         if (boxedInReported.add(ship.id)) {
             GameLog.log(
                 GameLog.Category.AI,
-                "${ship.displayName}#${ship.id} has no sailable way out at " +
+                "${ship.logName} has no sailable way out at " +
                     "${ship.position.x.toInt()}, ${ship.position.y.toInt()}"
             )
         }
@@ -1353,7 +1485,7 @@ class GameWorld(
         val water = worldMap.findNearestWater(ship.position.x, ship.position.y) ?: return
         GameLog.log(
             GameLog.Category.AI,
-            "refloated ${ship.displayName} from ${ship.position.x.toInt()}, ${ship.position.y.toInt()} " +
+            "refloated ${ship.logName} from ${ship.position.x.toInt()}, ${ship.position.y.toInt()} " +
                 "to ${water.x.toInt()}, ${water.y.toInt()}"
         )
         ship.position.set(water)
@@ -1442,6 +1574,7 @@ class GameWorld(
         for (position in 0 until fleetSize) {
             val hunter = aiShips[(fleetScanOffset + position) % fleetSize]
             updateVoyage(hunter, delta)
+            if (fights.holds(hunter)) continue
             if (hunter.attackCooldown > 0f) {
                 // Reloading, boarding, sorting out the rigging - whatever it is, it is not
                 // available for another fight, and should not be shadowing a target either.
@@ -1485,8 +1618,10 @@ class GameWorld(
             hunter.chaseStalledFor += delta
         }
 
-        val hopeless = hunter.chaseStalledFor >= Encounters.CHASE_STALL_SECONDS
-        val overdue = hunter.chaseSeconds >= Encounters.CHASE_MAX_SECONDS
+        // How long is long enough is a matter of who is after her.
+        val temper = temperOf(hunter)
+        val hopeless = hunter.chaseStalledFor >= Encounters.CHASE_STALL_SECONDS * temper.patience
+        val overdue = hunter.chaseSeconds >= temper.chaseSeconds
         if (hopeless || overdue || !worthChasing(hunter, quarry)) {
             breakOffChase(hunter, rest = true)
             return
@@ -1570,7 +1705,8 @@ class GameWorld(
                 }
             }
             PirateVoyage.HOMEBOUND -> {
-                if (ship.position.dst(PirateSea.lair) < PirateSea.LAIR_RADIUS) {
+                // Not before she has been put right. She rides at anchor there until then.
+                if (ship.position.dst(PirateSea.lair) < PirateSea.LAIR_RADIUS && ship.currentHull >= ship.maxHull * MENDED) {
                     ship.voyage = PirateVoyage.TRANSIT
                     ship.laden = false // the takings are ashore
                     ship.cruisingGround = pickCruisingGround()
@@ -1605,8 +1741,8 @@ class GameWorld(
         // never consulted before, so a hunter could drop one target and seize the next two and a
         // half seconds later - which is no give-up at all.
         if (hunter.giveUpCooldown > 0f) return null
-        // Nor does one that is getting out of the player's way.
-        if (runsFromPlayer(hunter)) return null
+        // Nor does one that is getting out of the player's way, or has a hole in her.
+        if (runsFromPlayer(hunter) || hasHadEnough(hunter)) return null
         // A pirate on a raid has come for cargo, and does not go looking for a fight with the navy.
         val afterCargoOnly = hunter.role == AiShipRole.PIRATE && raids.active?.holds(hunter) == true
         val candidate = aiShips
@@ -1618,66 +1754,11 @@ class GameWorld(
                     // pirates, though, take notice of each other on any leg of any voyage.
                     (it.role != AiShipRole.TRADE || Encounters.huntsShipping(hunter.role, hunter.voyage)) &&
                     it.position.dst(hunter.position) < Encounters.SIGHT_RADIUS &&
-                    !isNearAnyPort(it.position)
+                    !isNearAnyPort(it.position) &&
+                    fights.hasRoomOn(it)
             }
             .minByOrNull { it.position.dst(hunter.position) } ?: return null
-        return if (GameRandom.nextFloat(0f, 1f) < Encounters.odds(hunter, candidate)) candidate else null
-    }
-
-    /**
-     * Settles every pair that ended this frame within touching distance.
-     *
-     * Deliberately after the movement pass rather than inside it. A fight can sink a ship, and
-     * sinking removes it from [aiShips] while its replacement is added to the same list - doing
-     * that partway through iterating it is exactly what brought the world down with a
-     * ConcurrentModificationException. The pairs are collected into a list of their own first,
-     * so the fighting is free to change the fleet.
-     */
-    private fun resolveContacts() {
-        val alongside = aiShips.mapNotNull { hunter ->
-            val quarry = hunter.quarry ?: return@mapNotNull null
-            if (hunter.position.dst(quarry.position) < Encounters.CONTACT_RADIUS) hunter to quarry else null
-        }
-        for ((hunter, quarry) in alongside) {
-            // Either party may already have gone down in an earlier fight this same frame.
-            if (aiShips.none { it === hunter } || aiShips.none { it === quarry }) continue
-            resolveEncounter(hunter, quarry)
-        }
-    }
-
-    /**
-     * Hull to hull, settled by the same resolver the player's own battles and a captain's use,
-     * from both ships' real stats and the damage each is already carrying. Nothing here knows
-     * whether a raid is running, which is exactly why a navy patrol can lose a ship to a pirate
-     * on an ordinary afternoon with no event in sight.
-     */
-    private fun resolveEncounter(hunter: AiShip, target: AiShip) {
-        val caution = if (hunter.role == AiShipRole.PIRATE) PIRATE_CAUTION else WARSHIP_CAUTION
-        val outcome = FleetCombatResolver.resolve(
-            shipMaxHull = hunter.maxHull,
-            shipStartHull = hunter.currentHull,
-            shipMinDamage = hunter.minDamage,
-            shipMaxDamage = hunter.maxDamage,
-            shipManeuverability = WARSHIP_MANEUVER,
-            caution = caution,
-            enemy = target
-        )
-        hunter.currentHull = outcome.remainingHull.coerceAtLeast(0)
-        hunter.quarry = null
-        hunter.attackCooldown = GameRandom.nextFloat(ATTACK_COOLDOWN_MIN, ATTACK_COOLDOWN_MAX)
-        when (outcome.result) {
-            FleetCombatResult.VICTORY -> {
-                raids.countPrize(hunter, target)
-                sinkShip(target, hunter.displayName)
-            }
-            FleetCombatResult.DEFEAT -> sinkShip(hunter, target.displayName)
-            FleetCombatResult.FLED -> {
-                // Broke off with both still afloat. A pirate that has had enough leaves the
-                // raid it was drafted into rather than circling back for more.
-                if (hunter.role == AiShipRole.PIRATE) raids.leave(hunter)
-                hunter.giveUpCooldown = GIVE_UP_COOLDOWN_CAUTIOUS
-            }
-        }
+        return if (GameRandom.nextFloat(0f, 1f) < Encounters.odds(hunter, candidate, temperOf(hunter))) candidate else null
     }
 
     /**
@@ -1744,9 +1825,13 @@ class GameWorld(
     }
 
     private fun abandonPursuit(ship: AiShip) {
+        if (!ship.isPursuing) return
         ship.isPursuing = false
         ship.pursuingCaptain = null
-        ship.pursuitBlockedFor = 0f
+        ship.pursuitSeconds = 0f
+        // Her course led to them. She asks for one of her own next.
+        ship.path = emptyList()
+        ship.pathIndex = 0
     }
 
     /**
@@ -1774,7 +1859,8 @@ class GameWorld(
                 // An attacker and its target are exempt. Contact range is *inside* the separation
                 // radius, so without this the very rule that stops hulls sharing a pixel would
                 // hold every chase permanently a ship's length short of a fight.
-                if (a.quarry === b || b.quarry === a) continue
+                // The same goes for ships in a fight, who keep the range they like by themselves.
+                if (a.quarry === b || b.quarry === a || fights.areFoes(a, b)) continue
 
                 var distance = kotlin.math.sqrt(distanceSq)
                 if (distance < 0.01f) {
@@ -1859,9 +1945,11 @@ class GameWorld(
         return true
     }
 
-    /** Whether [ship] is a pirate with the player in sight and no stomach for a fight with them. */
+    /** Whether [ship] is a pirate with the player in sight and no stomach for a fight with them: too light for
+     *  one, or too badly hurt. Nobody is afraid of the ship's boat. */
     internal fun runsFromPlayer(ship: AiShip): Boolean =
-        ship.role == AiShipRole.PIRATE && !playerInPort && ship.tier < shipTier(player.ship) &&
+        ship.role == AiShipRole.PIRATE && !playerInPort &&
+            (ship.tier < shipTier(player.ship) || hasHadEnough(ship) && player.ship.attackable) &&
             shipPosition.dst(ship.position) < PIRATE_FLEE_AWARENESS_RADIUS
 
     /**
@@ -2004,14 +2092,17 @@ class GameWorld(
         if (isNearAnyPort(shipPosition)) return
         val myTier = shipTier(player.ship)
         for (ship in aiShips) {
+            if (ship !== huntedShip && fights.of(ship) != null) continue // has her hands full
             val engaging = (isHostile(ship, myTier) && ship.giveUpCooldown <= 0f) || ship === huntedShip
             if (!engaging) continue
-            if (shipPosition.dst(ship.position) < AI_SHIP_ENGAGE_RADIUS) {
+            val asks = ship !== huntedShip && asksFirst(ship, myTier)
+            if (shipPosition.dst(ship.position) < if (asks) GUN_RANGE else AI_SHIP_ENGAGE_RADIUS) {
                 // M11: a ship that hunted the player down (or that the player deliberately went
                 // after) attacks outright - no free preview. One stumbled into by chance offers a
                 // real choice instead (see showEncounterChoice) - the whole point of the pursuit
                 // mechanic is that being caught unaware feels different from a fair sighting.
-                if (ship.isPursuing || ship === huntedShip) {
+                // And so does a pirate who thinks twice, see below.
+                if (!asks && ship.isPursuing || ship === huntedShip) {
                     startAiCombat(ship)
                 } else {
                     pendingEncounter = ship
@@ -2022,15 +2113,30 @@ class GameWorld(
         }
     }
 
-    /** The world's half of a fight with the player: the ship stops chasing anyone else, becomes the
-     *  target, and any hunt the player had on is over. The game then opens the battle
-     *  ([WorldEvents.startCombat]) - the mode, the music and the screen are its business. */
+    /** Whether [ship] comes up with the player, lies there and leaves it to them: a cautious pirate would
+     *  as soon not find out who is the better of two that are of a size. */
+    private fun asksFirst(ship: AiShip, playerTier: Int): Boolean =
+        ship.role == AiShipRole.PIRATE && ship.tier == playerTier && temperOf(ship).isCautious
+
+    /** The merchantman [pirate] is fighting, or has nearly run down. */
+    private fun preyOf(pirate: AiShip): AiShip? {
+        if (pirate.role != AiShipRole.PIRATE) return null
+        val prey = (fights.of(pirate)?.foe as? ShipFighter)?.ship ?: pirate.quarry
+        return prey?.takeIf { it.role == AiShipRole.TRADE }
+    }
+
+    /** The world's half of a fight with the player: the ship leaves whatever fight she was in, as battered
+     *  as she is, stops chasing anyone else, becomes the target, and any hunt the player had on is over.
+     *  The game then opens the battle ([WorldEvents.startCombat]) - the mode, the music and the screen
+     *  are its business. */
     fun startAiCombat(ship: AiShip) {
         pendingEncounter = null
         // "Fight" can be pressed after a captain has sunk the ship (finding 7).
         if (aiShips.none { it === ship }) return
-        ship.isPursuing = false
-        ship.pursuingCaptain = null
+        rescued = preyOf(ship)?.faction
+        fights.withdraw(ship)
+        breakOffChase(ship, rest = false)
+        abandonPursuit(ship)
         currentAiTarget = ship
         huntedShip = null
         events.startCombat(ship)
@@ -2056,9 +2162,12 @@ class GameWorld(
                     val loss = if (target.role == AiShipRole.MILITARY) REP_LOSS_MILITARY else REP_LOSS_TRADE
                     player.adjustReputation(faction, loss)
                 }
-                val thanks = raids.thanksFor(target)?.let { " ${it.displayName} will not forget it." } ?: ""
+                rescued?.let { player.adjustReputation(it, REP_FOR_RESCUE) }
+                val thanks = setOfNotNull(raids.thanksFor(target), rescued).joinToString(" and ") { it.displayName }
+                val fame = if (target.isFamous) " There is a price on that name, and it is yours." else ""
                 events.toast(
-                    "Victory! You defeated the ${target.displayName} and claimed ${target.goldReward}g.$thanks",
+                    "Victory! You sank ${target.introduced}, and claimed ${target.goldReward}g.$fame" +
+                        if (thanks.isEmpty()) "" else " $thanks will not forget it.",
                     ToastIcon.Coin
                 )
                 sinkShip(target, PLAYER_AS_VICTOR)
@@ -2075,6 +2184,7 @@ class GameWorld(
                 if (target != null) {
                     abandonPursuit(target)
                     target.giveUpCooldown = GIVE_UP_COOLDOWN_CAUTIOUS
+                    if (hasHadEnough(target)) limpHome(target, null)
                 }
                 events.toast(
                     "Defeated! They take your ship, your cargo and every coin aboard, and leave " +
@@ -2085,10 +2195,12 @@ class GameWorld(
             }
             CombatOutcome.FLED -> if (target != null) {
                 target.giveUpCooldown = giveUpCooldownFor(target, shipTier(player.ship))
+                if (hasHadEnough(target)) limpHome(target, null)
             }
             CombatOutcome.ONGOING -> {}
         }
         currentAiTarget = null
+        rescued = null
     }
 
     /** Ticks every hired captain's route (see FleetSimulation), at sea and in port alike. Routine
@@ -2138,58 +2250,21 @@ class GameWorld(
 
             val tier = shipTier(ownedShip.shipType)
             val caught = aiShips.firstOrNull {
-                it !== currentAiTarget && it !== pendingEncounter &&
-                    isHostile(it, tier) && it.giveUpCooldown <= 0f && pos.dst(it.position) < AI_SHIP_ENGAGE_RADIUS
+                it !== currentAiTarget && it !== pendingEncounter && fights.of(it) == null &&
+                    isHostile(it, tier) && it.giveUpCooldown <= 0f && it.attackCooldown <= 0f && pos.dst(it.position) < GUN_RANGE
             }
-            if (caught != null) {
-                resolveFleetCombat(captain, ownedShip, caught)
-                continue
-            }
-            evadeIfNeeded(captain, ownedShip, pos)
+            if (caught != null && fights.hasRoomOn(captain)) openFireOn(captain, ownedShip, caught)
+            if (fights.of(captain) == null) evadeIfNeeded(captain, ownedShip, pos)
         }
     }
 
-    /** A real fight, resolved instantly - see FleetCombatResolver, which reuses the exact same
-     *  formulas as the player's own turn-based combat. Victory keeps the ship (possibly battered)
-     *  and pays out like the player's own victories; fleeing mid-fight also keeps the ship, just
-     *  battered, and gives the enemy the same give-up cooldown a miss would; defeat is total and
-     *  permanent, same as it's always been - no rescue rollback. */
-    private fun resolveFleetCombat(captain: Captain, ownedShip: OwnedShip, threat: AiShip) {
-        val outcome = FleetCombatResolver.resolve(
-            shipMaxHull = ownedShip.shipType.maxHull,
-            shipStartHull = ownedShip.condition.currentHull,
-            shipMinDamage = ownedShip.effectiveMinDamage,
-            shipMaxDamage = ownedShip.effectiveMaxDamage,
-            shipManeuverability = ownedShip.effectiveManeuverability,
-            caution = captain.caution,
-            enemy = threat
-        )
-        when (outcome.result) {
-            FleetCombatResult.VICTORY -> {
-                ownedShip.condition.currentHull = outcome.remainingHull
-                player.gold += outcome.goldReward
-                captain.totalProfit += outcome.goldReward
-                sinkShip(threat, captain.name)
-                captain.lastReport = "${captain.name} fought off a ${threat.displayName} and claimed ${outcome.goldReward}g."
-            }
-            FleetCombatResult.FLED -> {
-                ownedShip.condition.currentHull = outcome.remainingHull
-                threat.giveUpCooldown = giveUpCooldownFor(threat, shipTier(ownedShip.shipType))
-                captain.lastReport = "${captain.name} broke off from a ${threat.displayName}, ship battered but afloat."
-            }
-            FleetCombatResult.DEFEAT -> {
-                events.toast(
-                    "Your captain ${captain.name} was caught by a ${threat.displayName} and lost - " +
-                        "along with their ship and everything aboard.",
-                    ToastIcon.Castaway
-                )
-                GameLog.log(
-                    GameLog.Category.FLEET,
-                    "${captain.name} lost with their ship to a ${threat.displayName}"
-                )
-                FleetSimulation.loseCaptain(player, captain)
-            }
-        }
+    /** A real fight, by the same rules as every other (see [SeaFights]), and it takes as long as one: the
+     *  captain's voyage waits until it is over. What comes of it is in [brokeOff] and [sunkInFight]. */
+    private fun openFireOn(captain: Captain, ownedShip: OwnedShip, threat: AiShip) {
+        breakOffChase(threat, rest = false)
+        abandonPursuit(threat)
+        fights.open(threat, captain, ownedShip)
+        captain.lastReport = "${captain.name} is fighting ${threat.introduced}."
     }
 
     /** Proactive evasion (see M11's decision sheet) - a captain who spots trouble early tries to
@@ -2217,11 +2292,7 @@ class GameWorld(
         // a manoeuvre that keeps failing searched the sea every frame (REVIEW.md, finding 34).
         if (!spendCourse()) return
         if (distanceToPort < distanceToThreat) {
-            val path = worldMap.findPath(pos, nearestPort.approachPoint)?.takeIf { it.isNotEmpty() }
-                ?: return reportNoCourse(captain, threat, nearestPort.port.name)
-            val legMinutes = GameClock.realSecondsToGameMinutes(distanceToPort / ownedShip.effectiveSpeed).coerceAtLeast(1f)
-            FleetSimulation.departForShelter(captain, nearestPort.port.name, legMinutes, GameClock.totalGameMinutes)
-            fleetPaths[captain] = FleetPathEntry("", nearestPort.port.name, path, threat)
+            if (!runForShelter(captain, ownedShip, pos, nearestPort, threat)) reportNoCourse(captain, threat, nearestPort.port.name)
         } else {
             val dest = if (captain.headingToB) captain.portB else captain.portA
             val destPos = portApproachPos(dest) ?: return
@@ -2232,6 +2303,17 @@ class GameWorld(
             val origin = if (captain.headingToB) captain.portA else captain.portB
             fleetPaths[captain] = FleetPathEntry(origin, dest, detourPath, threat)
         }
+    }
+
+    /** Sends [captain] from [pos] to wait [threat] out in [haven]; false if there is no course there. */
+    private fun runForShelter(captain: Captain, ownedShip: OwnedShip, pos: Vector2, haven: ResolvedPort, threat: AiShip): Boolean {
+        val path = worldMap.findPath(pos, haven.approachPoint)?.takeIf { it.isNotEmpty() } ?: return false
+        // As long as the way really is: by the straight line, a ship behind a headland made port too soon.
+        val way = pos.dst(path.first()) + pathLength(path)
+        val legMinutes = GameClock.realSecondsToGameMinutes(way / ownedShip.effectiveSpeed).coerceAtLeast(1f)
+        FleetSimulation.departForShelter(captain, haven.port.name, legMinutes, GameClock.totalGameMinutes)
+        fleetPaths[captain] = FleetPathEntry("", haven.port.name, path, threat)
+        return true
     }
 
     /** Takes one course from this frame's ration ([routeBudget]); false when none is left. */
@@ -2245,7 +2327,7 @@ class GameWorld(
      *  look is repeated every frame, and GameLog is for decisions, not frames. */
     private fun reportNoCourse(captain: Captain, threat: AiShip, toward: String) {
         if (noCourseReported.add(captain to threat)) {
-            GameLog.log(GameLog.Category.FLEET, "${captain.name} sighted ${threat.displayName} but no course to $toward can be laid")
+            GameLog.log(GameLog.Category.FLEET, "${captain.name} sighted ${threat.logName} but no course to $toward can be laid")
         }
     }
 
@@ -2298,7 +2380,7 @@ class GameWorld(
 
     /**
      * One frame of the world: hired captains, the player's own ship, the AI ships, the watchdog,
-     * meetings with the player, raids, sea events, and the weed on the player's hull, in the order
+     * meetings with the player, raids, and the weed on the player's hull, in the order
      * they always ran in.
      *
      * All of it or none of it. There used to be a part that ran whenever a game was being played
@@ -2332,7 +2414,6 @@ class GameWorld(
         // turned up anywhere between three and eight minutes into a session instead of after
         // the minute it is set to.
         raids.update(worldDelta)
-        updateSeaEvents(worldDelta)
         // A hull fouls under way. The ships of the fleet do not foul at their moorings either.
         if (!playerInPort) player.condition.accumulateFouling(worldDelta)
     }
@@ -2477,7 +2558,7 @@ class GameWorld(
         if (open) path = emptyList() else keepCourseAfter(prey, delta)
         val course = path.drop(pathIndex)
         val toGo = if (course.isEmpty()) range else shipPosition.dst(course.first()) + pathLength(course)
-        if (hasGotAway(range, toGo, delta)) return endHunt("The ${prey.displayName} has got away.")
+        if (hasGotAway(range, toGo, delta)) return endHunt("${prey.called.replaceFirstChar { it.uppercase() }} has got away.")
 
         val way = player.effectiveSpeed * delta
         if (course.isEmpty()) makeFor(prey.position, way.coerceAtMost(range)) else if (sailCourse(way)) path = emptyList()

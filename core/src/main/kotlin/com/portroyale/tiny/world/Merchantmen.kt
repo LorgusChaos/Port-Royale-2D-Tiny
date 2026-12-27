@@ -6,6 +6,7 @@ import com.portroyale.tiny.diagnostics.GameRandom
 import com.portroyale.tiny.economy.Good
 import com.portroyale.tiny.economy.Market
 import com.portroyale.tiny.economy.MarketState
+import com.portroyale.tiny.factions.Faction
 import kotlin.math.exp
 
 /** How near a trader has to come to a port's approach to have made it. Wider than a turning circle,
@@ -35,7 +36,8 @@ private const val SIEGE_SIGHTED = SIEGE_WATER + 110f
  *  pays like silver, and without this the traders would leave the town in ruins. */
 private const val BUILDING_CALL = 3f
 
-/** A ship lying in port, and how much longer. Below zero it is ready and waiting for clear water. */
+/** A ship lying in port, a merchantman or a warship, and how much longer. Below zero it is ready and waiting
+ *  for clear water. */
 class ShipInPort(val ship: AiShip, val port: ResolvedPort, var secondsLeft: Float)
 
 /** A cargo that went down on its way to [port], by name. */
@@ -52,6 +54,9 @@ class LostCargo(val good: Good, val port: String, val atGameMinutes: Float)
  * so nothing that looks over the sea - a pirate, a lookout, the crowding of hulls, the picture -
  * has to be told to leave it alone. A trader chased into any harbour goes in just the same, and
  * comes out with the cargo it had, still for the port it had it for.
+ *
+ * The harbours are for warships too. They come in at either end of their rounds, and like everybody else
+ * stay until they have been put right.
  */
 class Merchantmen(private val world: GameWorld, private val events: WorldEvents) {
 
@@ -84,14 +89,14 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
 
     /** A new trader for [home], lying off it. */
     fun fitOut(home: ResolvedPort): AiShip =
-        AiShipFactory.trade(home.port.faction, home.approachPoint.cpy()).also { it.anchor = home.approachPoint.cpy() }
+        world.commission(AiShipFactory.trade(home.port.faction, home.approachPoint.cpy())).also { it.anchor = home.approachPoint.cpy() }
 
-    /** Whoever takes a lost trader's place fits out in the same home port, and comes out of it
-     *  like any other ship. */
-    fun replace(lost: AiShip) {
-        val homes = world.ports.filter { it.port.faction == lost.faction }
-        val home = homes.minByOrNull { it.approachPoint.dst(lost.anchor) } ?: return
-        inPort.add(ShipInPort(fitOut(home), home, PortStay.roll()))
+    /** Whoever takes the place of a trader of [flag] fits out in the port that was home to the lost one,
+     *  nearest to [home], and comes out of it like any other ship. */
+    fun fitOutAgain(flag: Faction?, home: Vector2) {
+        val homes = world.ports.filter { it.port.faction == flag }
+        val port = homes.minByOrNull { it.approachPoint.dst(home) } ?: return
+        inPort.add(ShipInPort(fitOut(port), port, PortStay.roll()))
     }
 
     /** A home port for every trader and a trader for every port: what a save from before that was
@@ -127,11 +132,19 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
         }
     }
 
-    /** The port [ship] has fetched up in: the one it is bound for, or any it ran to from a pirate. */
+    /** Whether [ship] has made [port], and if so takes her in, once every ship has had her turn. */
+    fun putIn(ship: AiShip, port: ResolvedPort): Boolean {
+        if (port.approachPoint.dst(ship.position) > HARBOUR_REACH) return false
+        if (arrivals.none { it.first === ship }) arrivals.add(ship to port)
+        return true
+    }
+
+    /** The port [ship] has fetched up in: the one it is bound for, or any it ran to from a pirate, or with a
+     *  hole in her. */
     private fun harbourMade(ship: AiShip, bound: ResolvedPort?): ResolvedPort? {
         if (bound == null) return null
         if (bound.approachPoint.dst(ship.position) <= HARBOUR_REACH) return bound
-        if (ship.fleeingFrom == null && ship.avoidedThreat == null) return null
+        if (ship.fleeingFrom == null && ship.avoidedThreat == null && !ship.hasHadEnough) return null
         return world.ports.firstOrNull { it.approachPoint.dst(ship.position) <= AI_SHIP_ARRIVE_THRESHOLD * 2 }
     }
 
@@ -144,6 +157,7 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
     private fun berth(ship: AiShip, port: ResolvedPort) {
         if (!world.aiShips.remove(ship)) return
         world.forget(ship, "has got into ${port.port.name} and is safe there")
+        world.dropEverything(ship)
         ship.fleeingFrom = null
         ship.fleeCommitment = 0f
         ship.avoidedThreat = null
@@ -160,7 +174,9 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             ship.hold = null
             ship.boundFor = ""
         }
-        inPort.add(ShipInPort(ship, port, PortStay.roll()))
+        if (ship.role == AiShipRole.MILITARY) ship.boundFor = ""
+        // However pressed for time, nobody puts to sea again with a hole in her.
+        inPort.add(ShipInPort(ship, port, maxOf(PortStay.roll(), world.secondsToMend(ship))))
     }
 
     /** One tick for the ships in port: those that have done their business put to sea, one at a
@@ -177,7 +193,7 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             val ship = berth.ship
             berth.secondsLeft -= delta
             ship.position.set(berth.port.approachPoint)
-            world.repairInHomeWaters(ship, delta)
+            world.mend(ship, delta)
             if (berth.secondsLeft > 0f) continue
             if (world.raids.holdsUp(berth.port.port.name, ship.boundFor)) {
                 berth.secondsLeft = 0f
@@ -189,7 +205,8 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
                 ship.retargetCooldown -= delta
                 continue
             }
-            val underWay = portNamed(ship.boundFor)?.let { layCourse(ship, it) } ?: setOut(ship, berth.port)
+            val underWay = if (ship.role == AiShipRole.MILITARY) goesOnPatrol(ship)
+                else portNamed(ship.boundFor)?.let { layCourse(ship, it) } ?: setOut(ship, berth.port)
             if (!underWay) {
                 // Refused on the merits, not for want of allowance: ask again, but not every tick.
                 if (world.routeBudget > 0) ship.retargetCooldown = COURSE_RETRY_SECONDS
@@ -203,6 +220,14 @@ class Merchantmen(private val world: GameWorld, private val events: WorldEvents)
             world.aiShips.add(ship)
             events.shipLeftPort(ship)
         }
+    }
+
+    /** A warship puts out: where a raid needs her, or on her rounds. */
+    private fun goesOnPatrol(ship: AiShip): Boolean {
+        world.retargetAiShip(ship)
+        val ahead = ship.path.firstOrNull { it.dst(ship.position) > AI_SHIP_ARRIVE_THRESHOLD } ?: return false
+        ship.headingDeg = MathUtils.atan2(ahead.y - ship.position.y, ahead.x - ship.position.x) * MathUtils.radDeg
+        return true
     }
 
     /**
